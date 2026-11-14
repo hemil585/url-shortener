@@ -30,7 +30,7 @@ export function loadEnvironment(files: URL[], overrides: Environment = process.e
   return { ...values, ...overrides };
 }
 
-export function validateEnvironment<T extends z.ZodType>(schema: T, values: Environment): z.output<T> {
+export function validateEnvironment<T extends z.ZodType>(schema: T, values: unknown): z.output<T> {
   const result = schema.safeParse(values);
   if (!result.success) {
     // Zod messages and input values can contain secrets; report field names and reasons only.

@@ -13,7 +13,6 @@ export function parseEnv(values: Environment): Env {
 
 export function loadEnv(): Env {
   return parseEnv(loadEnvironment([
-    new URL('../../../../.env', import.meta.url),
     new URL('../../.env', import.meta.url),
   ]));
 }

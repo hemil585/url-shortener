@@ -7,7 +7,7 @@ import { healthRoutes } from './routes/health.js';
 
 export function buildApp(options: FastifyServerOptions = {}, env: Env = parseEnv({})) {
   const app = Fastify({
-    logger: loggerOptions('analytics-service', env.LOG_LEVEL),
+    logger: loggerOptions('analytics-service', env.LOG_LEVEL, env.NODE_ENV),
     ...options,
     ...httpOptions,
   });

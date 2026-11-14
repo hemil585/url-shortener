@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "start": "vite preview --host 0.0.0.0",
+    "start": "vite preview",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },

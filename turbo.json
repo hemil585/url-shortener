@@ -1,8 +1,5 @@
 {
   "$schema": "https://turborepo.com/schema.json",
-  "globalDependencies": [
-    ".env"
-  ],
   "tasks": {
     "build": {
       "dependsOn": [
@@ -13,6 +10,10 @@
       ],
       "env": [
         "VITE_*"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*"
       ]
     },
     "dev": {
@@ -30,7 +31,8 @@
         "ANALYTICS_API_PORT",
         "LOG_LEVEL",
         "NODE_ENV",
-        "VITE_*"
+        "VITE_*",
+        "MONGODB_*"
       ]
     },
     "lint": {

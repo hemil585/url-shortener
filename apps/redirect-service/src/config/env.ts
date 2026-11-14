@@ -1,7 +1,10 @@
 import { httpEnvironmentShape, loadEnvironment, validateEnvironment, z } from '@repo/config/env';
+import { mongoDBEnvironmentShape, validMongoDBPool } from '@repo/config/mongodb';
 import type { Environment } from '@repo/config/env';
 
-export const envSchema = z.object(httpEnvironmentShape(3001));
+export const envSchema = z.object({ ...httpEnvironmentShape(3001), ...mongoDBEnvironmentShape }).refine(validMongoDBPool, {
+  path: ['MONGODB_MIN_POOL_SIZE'], message: 'Minimum pool size must not exceed maximum',
+});
 export type Env = z.infer<typeof envSchema>;
 
 export function parseEnv(values: Environment): Env {
@@ -13,7 +16,6 @@ export function parseEnv(values: Environment): Env {
 
 export function loadEnv(): Env {
   return parseEnv(loadEnvironment([
-    new URL('../../../../.env', import.meta.url),
     new URL('../../.env', import.meta.url),
   ]));
 }
