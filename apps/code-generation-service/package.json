@@ -12,11 +12,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@repo/types": "workspace:*",
-    "fastify": "5.12.8",
-    "@repo/utils": "workspace:*",
+    "@noble/ciphers": "2.4.0",
     "@repo/config": "workspace:*",
-    "@repo/database": "workspace:*"
+    "@repo/database": "workspace:*",
+    "@repo/types": "workspace:*",
+    "@repo/utils": "workspace:*",
+    "fastify": "5.12.8"
   },
   "devDependencies": {
     "tsx": "4.23.15",

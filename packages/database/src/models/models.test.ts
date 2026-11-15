@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getUrlModel, urlSchema } from './url.js';
-import { getCounterModel, counterSchema } from './counter.js';
+import { getCounterModel, counterSchema, initializeCounter } from './counter.js';
 import { initializeIndexes } from '../indexes.js';
 
 const connection = mongoose.createConnection();
@@ -63,7 +63,7 @@ describe('Counter model and BSON precision', () => {
   });
 
   it('preserves bigint through Mongoose findOneAndUpdate $inc casting', async () => {
-    // Verify the future allocation prerequisite only; no live counter is incremented.
+    // Verify the installed Mongoose version without a live counter increment.
     const write = vi.spyOn(Counter.collection, 'findOneAndUpdate').mockResolvedValue(null);
     const increment = 9007199254740993n;
     await Counter.findOneAndUpdate({ _id: 'url-counter' }, { $inc: { value: increment } }, { returnDocument: 'after' });
@@ -74,6 +74,55 @@ describe('Counter model and BSON precision', () => {
     expect(stored.$inc.value._bsontype).toBe('Long');
     expect(stored.$inc.value.toBigInt()).toBe(increment);
     await expect(Counter.findOneAndUpdate({ _id: 'url-counter' }, { $inc: { value: 1 } })).rejects.toThrow();
+  });
+
+  it('preserves guarded increments and BSON Long post-images, including small values', async () => {
+    const bson = mongoose.mongo.BSON;
+    // Narrow the driver's overloaded signature to the post-image form used here.
+    const collection = Counter.collection as unknown as {
+      findOneAndUpdate(filter: Record<string, unknown>, update: Record<string, unknown>, options?: {
+        useBigInt64?: boolean; writeConcern?: unknown;
+      }): Promise<Record<string, unknown> | null>;
+    };
+    const write = vi.spyOn(collection, 'findOneAndUpdate');
+    for (const value of [10000n, 56800235584n, 9007199254740993n]) {
+      write.mockImplementationOnce(async (_filter, _update, options) => {
+        expect(options?.useBigInt64).toBe(true);
+        return bson.deserialize(bson.serialize({ _id: 'url-counter', value }), { useBigInt64: true });
+      });
+      const result = await Counter.findOneAndUpdate(
+        { _id: 'url-counter', value: { $type: 'long', $gte: 0n, $lte: value - 1n } },
+        { $inc: { value: 1n } },
+        { returnDocument: 'after', upsert: false, useBigInt64: true, writeConcern: { w: 'majority', j: true, wtimeout: 5000 } },
+      );
+      expect(result?.value).toBe(value);
+      const call = write.mock.calls.at(-1)!;
+      const filter = bson.deserialize(bson.serialize(call[0]), { promoteLongs: false });
+      expect(filter.value.$type).toBe('long');
+      expect(filter.value.$lte.toBigInt()).toBe(value - 1n);
+      expect(filter.value.$gte.toBigInt()).toBe(0n);
+      expect(call[2]?.writeConcern).toEqual({ w: 'majority', j: true, wtimeout: 5000 });
+    }
+  });
+
+  it('initializes explicitly with setOnInsert and leaves existing counters unchanged', async () => {
+    let stored: bigint | undefined;
+    const write = vi.spyOn(Counter.collection, 'updateOne').mockImplementation(async (_filter, update, options) => {
+      if (Array.isArray(update)) throw new Error('Expected update operators');
+      expect(options?.upsert).toBe(true);
+      expect(options?.writeConcern).toEqual({ w: 'majority', j: true, wtimeout: 5000 });
+      expect(update).toEqual({ $setOnInsert: { value: 0n } });
+      stored ??= update.$setOnInsert?.value as bigint;
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 0, upsertedCount: 0, upsertedId: null };
+    });
+    await initializeCounter(connection);
+    expect(stored).toBe(0n);
+    stored = 1000000n;
+    await initializeCounter(connection);
+    expect(stored).toBe(1000000n);
+    expect(write).toHaveBeenCalledTimes(2);
+    write.mockRejectedValueOnce(new Error('initialization failed'));
+    await expect(initializeCounter(connection)).rejects.toThrow('initialization failed');
   });
 });
 

@@ -12,7 +12,7 @@ export function buildApp(
   database: Pick<MongoDB, 'initialize' | 'isConnected' | 'disconnect'> & { connect(): Promise<unknown> } = mongodb,
 ) {
   const app = Fastify({
-    logger: loggerOptions('redirect-service', env.LOG_LEVEL, env.NODE_ENV),
+    logger: loggerOptions('redirect-service', env.LOG_LEVEL),
     ...options,
     ...httpOptions,
   });

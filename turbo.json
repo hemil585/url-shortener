@@ -32,7 +32,9 @@
         "LOG_LEVEL",
         "NODE_ENV",
         "VITE_*",
-        "MONGODB_*"
+        "MONGODB_*",
+        "COUNTER_*",
+        "SHORT_CODE_*"
       ]
     },
     "lint": {

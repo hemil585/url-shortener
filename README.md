@@ -2,7 +2,7 @@
 
 An incremental TypeScript URL shortener project for demonstrating service isolation, distributed ID allocation, caching, asynchronous event processing, and containerized deployment.
 
-The repository implements the repository/backend foundation and Mongoose integration for MongoDB. It does not yet create short links, redirect URLs, or provide authentication or analytics.
+The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, and internal six-character code generation. It does not yet persist short links, redirect URLs, or provide authentication or analytics.
 
 ## Stack
 
@@ -14,12 +14,12 @@ Node.js 24 LTS, pnpm 12, Turborepo, strict TypeScript 6, React 19, Vite 8, Tailw
 apps/
   client/                     React homepage with Vite and Tailwind CSS
   redirect-service/           Liveness/readiness endpoints (future redirects)
-  code-generation-service/    Liveness/readiness endpoints (future URL management)
+  code-generation-service/    Internal ID allocation and code generation; health endpoints
   analytics-service/          Liveness/readiness and background consumer lifecycle
 packages/
   config/                     Shared TypeScript, ESLint, and environment helpers
   types/                      Shared contracts
-  utils/                      Health, logging, request ID, and HTTP error utilities
+  utils/                      Base62, health, logging, request ID, and HTTP error utilities
   database/                   Mongoose singleton, URL/Counter models, and indexes
   cache/                      Future Redis client utilities
   messaging/                  Future Kafka client utilities
@@ -72,13 +72,14 @@ Environment loading uses file URLs relative to each service module, so it works 
 
 MongoDB configuration is required only for Redirect and Code Generation Services. Set `MONGODB_URI` and `MONGODB_DB_NAME` explicitly. Optional settings are `MONGODB_MAX_POOL_SIZE=10`, `MONGODB_MIN_POOL_SIZE=0`, and `MONGODB_SERVER_SELECTION_TIMEOUT_MS=5000`. Pool sizes are integer values with maximum > 0 and 0 ≤ minimum ≤ maximum; the timeout must be a positive integer. Database names use 1–63 letters, digits, underscores, or hyphens. These defaults are intended for low traffic and are not performance guarantees.
 
-`pnpm db:init` loads only `packages/database/.env` plus process overrides and requires an explicit `NODE_ENV`. Use an intentionally configured development/test target; setting `NODE_ENV=production` explicitly permits a production target. The command adds the required indexes and closes its connection in `finally`. It never seeds URLs, resets the counter, or drops collections/indexes. Existing duplicate codes or conflicting indexes cause failure. Services never create indexes automatically, so run this command deliberately before using persistence. See [database package](packages/database/README.md) for lifecycle, model, and BigInt details.
+`pnpm db:init` loads only `packages/database/.env` plus process overrides and requires an explicit `NODE_ENV`. Use an intentionally configured development/test target; setting `NODE_ENV=production` explicitly permits a production target. The command adds the required indexes and initializes `url-counter` to BSON Long zero with `$setOnInsert`, then closes its connection in `finally`. Re-running it preserves an existing counter. It never seeds URLs, resets counters, or drops collections/indexes. Existing duplicate codes or conflicting indexes cause failure. Services never initialize counters or indexes automatically, so run this command deliberately before generating codes. See [database package](packages/database/README.md) for lifecycle, model, and BigInt details.
 
 Every application and shared package has a local `.env` and a tracked `.env.example` containing keys with empty values. Real `.env` files are ignored by Git. No credentials are provided: fill `MONGODB_URI` in the two database-backed services and `packages/database/.env` before starting them or initializing indexes. Shared libraries receive configuration from their consuming application and do not automatically load their package's file. The database package loads its own file only for `db:init`.
 
 | Location | Variables |
 | --- | --- |
 | Redirect / Code Generation Services | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL`, `MONGODB_URI`, `MONGODB_DB_NAME`, `MONGODB_MAX_POOL_SIZE`, `MONGODB_MIN_POOL_SIZE`, `MONGODB_SERVER_SELECTION_TIMEOUT_MS` |
+| Code Generation Service only | `COUNTER_BLOCK_SIZE`, `COUNTER_PREFETCH_THRESHOLD`, `SHORT_CODE_LENGTH`, `SHORT_CODE_PERMUTATION_KEY` |
 | Analytics Service | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL` |
 | Database package initialization | `NODE_ENV` and the five `MONGODB_*` variables above |
 | Client | `PORT`, `HOST`; `VITE_API_BASE_URL` is reserved for future API calls |
@@ -95,14 +96,14 @@ Analytics Service keeps Fastify setup in `app.ts` and process startup/shutdown i
 
 All three services expose `GET /health` (200, process liveness, service name, and timestamp) and `GET /ready` (200 after required initialization). Redirect and Code Generation Services return 503 for known MongoDB disconnections; a failed initial connection prevents HTTP startup. Readiness becomes false during shutdown; Fastify rejects new requests with 503 where it can still respond. These endpoints do not query external systems; MongoDB readiness reads Mongoose connection state, which is not a guarantee that every operation will succeed. Services drain active requests on SIGINT/SIGTERM with a ten-second deadline, ignore duplicate shutdown signals, and exit unsuccessfully on cleanup failure. Analytics stops its background lifecycle alongside HTTP. Use Ctrl+C to stop development.
 
-With `NODE_ENV=development`, Fastify logs print only their `msg` text. Production/test logs remain structured JSON containing the service and server-generated request ID. Every handled HTTP response includes `X-Request-ID`; client-provided IDs are ignored. Default request logs omit headers, bodies, and query strings. Unknown routes and HTTP errors use `{ error: { code, message, requestId } }`. Request validation errors return 400; unexpected errors return a sanitized 500 and are logged with request context. MongoDB readiness uses connection state; readiness for other infrastructure and distributed tracing remain deferred.
+Fastify logs use structured JSON in every environment, including development. Records retain timestamps, log levels, service names, request IDs, HTTP methods and paths, response status and timing, and error details. Every handled HTTP response includes `X-Request-ID`; client-provided IDs are ignored. Default request logs omit headers, bodies, and query strings. Unknown routes and HTTP errors use `{ error: { code, message, requestId } }`. Request validation errors return 400; unexpected errors return a sanitized 500 and are logged with request context. MongoDB readiness uses connection state; readiness for other infrastructure and distributed tracing remain deferred.
 
 ```sh
 pnpm dev                # All four applications; builds shared dependencies first
 pnpm build              # Shared packages and independent application builds
 pnpm lint
 pnpm typecheck
-pnpm test               # Vitest: environment, HTTP, MongoDB lifecycle/models/indexes; no live database
+pnpm test               # Vitest: HTTP, MongoDB, allocation, Base62, FF1; no live database
 
 # Work on a single app, including building its dependencies first:
 pnpm exec turbo run dev --filter=@repo/redirect-service
@@ -122,8 +123,44 @@ The client builds to `apps/client/dist` for static hosting. `pnpm --filter @repo
 
 Formatting is managed through your own VS Code settings; the repository does not prescribe a formatter or run formatting checks.
 
+## Distributed IDs and short codes
+
+Code Generation Service constructs one generator per application/process and exposes the internal `app.generateShortCode(): Promise<string>` function for future URL creation handlers. `services/counter.ts` reserves ranges using the existing connection and Counter model; `services/allocator.ts` owns local allocation; `services/permutation.ts` wraps FF1; `services/code.ts` composes them. A development-only endpoint supports manual testing; URL writes remain unimplemented. Construction and health checks perform no counter operations; missing counters are reported when allocation is first requested.
+
+To test generation, set `NODE_ENV=development` in `apps/code-generation-service/.env`, configure MongoDB and the permutation key, run `pnpm db:init` against the same database if not already initialized, and start the service with `pnpm exec turbo run dev --filter=@repo/code-generation-service`. Then call:
+
+```sh
+curl -X POST http://localhost:3002/test/short-code
+# Example response: {"shortCode":"aB123Z"}
+```
+
+Each request consumes a real ID and returns a new six-character code. It does not save a URL mapping, so the code cannot redirect yet. The route only accepts POST and is absent (404) when `NODE_ENV` is `production` or `test`. Reservation failures use the existing sanitized HTTP error response; inspect service logs for the cause.
+
+The counter stores the highest reserved ID. A single guarded `findOneAndUpdate` with `$inc`, `returnDocument: 'after'`, `upsert: false`, and majority/journaled write concern reserves each whole block. The filter requires a BSON Long in the valid range and prevents overflow in the same atomic operation. All counter arithmetic is bigint; `useBigInt64` preserves returned BSON Longs even when they fit in Number. Normal ID requests use memory only. No transaction or read-then-write sequence is used.
+
+One in-flight promise serializes refills inside each process. Prefetch starts once per block at the configured remaining fraction; memory holds at most the current block and one pending/confirmed next block. A failed prefetch is logged without failing requests served from the current range; exhaustion triggers a fresh reservation. Shutdown drains HTTP work, closes the allocator and waits for pending reservations, then disconnects MongoDB. Unused and interrupted ranges are abandoned permanently.
+
+MongoDB driver retryable writes may retry the same operation; application-level retries always make a fresh reservation. An unconfirmed response is never reconstructed from a counter read. Gaps are safe. Majority durability assumes a correctly configured replica set with journaling; a standalone development server does not provide replica failover guarantees. Never delete, reset, or restore the counter behind IDs already reserved, including IDs held by running replicas. Missing counters, corrupt values, and insufficient capacity intentionally share one error because distinguishing them would require another read. See [MongoDB retryable writes](https://www.mongodb.com/docs/manual/core/retryable-writes/).
+
+| Setting | Validation / default |
+| --- | --- |
+| `COUNTER_BLOCK_SIZE` | Integer 1–56,800,235,584; default 10,000 |
+| `COUNTER_PREFETCH_THRESHOLD` | Fraction 0–1; default 0.1; zero disables prefetch |
+| `SHORT_CODE_LENGTH` | Fixed at 6; other values rejected |
+| `SHORT_CODE_PERMUTATION_KEY` | Required 32-byte AES key encoded as exactly 64 hexadecimal characters |
+
+Keep the secret in the service-local `.env` or deployment environment, never in Git or logs. Generate it once using a cryptographically secure random source, then distribute the same key to every replica using this counter and namespace. For example, run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` locally and store its output securely. Environment validation checks encoding/length, not entropy. `.env.example` intentionally contains names with empty values only. Do not generate a new key at every startup.
+
+`@repo/utils/base62` exports pure bigint encoding/decoding and six-character formatting with the fixed alphabet `0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ`. The numeric domain is 0–56,800,235,583. IDs 1–56,800,235,584 map to that domain by subtracting one, then undergo AES-256 FF1 with radix 62, six digits and an empty tweak before Base62 formatting. FF1 is a keyed bijection, so distinct IDs produce distinct codes under the same configuration. Padding never truncates an out-of-range value. With whole-block reservation, fewer than one block of IDs can remain unreserved at the upper limit; a smaller block size can use that tail. Failed or abandoned reservations also consume capacity.
+
+The sole new dependency is pinned `@noble/ciphers@2.4.0`: ESM, TypeScript declarations, Node >=20.19 compatibility, no runtime dependencies, and maintained FF1 support. FF1 is specified by [NIST SP 800-38G](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38G.pdf); this 56.8-billion-element domain also exceeds the million-element minimum in the [2025 revision draft](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38Gr1.2pd.pdf). The library documents an independent Cure53 audit associated with v1.0.0 and subsequent self-reviews. The [audit report](https://cure53.de/audit-report_noble-crypto-libs.pdf) covers the earlier source, not the exact current version; [later changes](https://github.com/paulmillr/noble-ciphers/blob/main/CHANGELOG.md) include FF1 hardening. JavaScript AES/BigInt do not guarantee constant-time behavior. No custom cipher, truncated hash, or random-code fallback is used.
+
+Six characters provide about 35.7 bits of address space: codes conceal neighboring IDs but are not authentication secrets, and valid links become easier to guess as the namespace fills. Tests include a NIST AES-256 vector, domain boundaries, inverse checks, and distinct outputs across 20,000 inputs; the uniqueness guarantee comes from the permutation, not that finite sample. Database tests exercise installed Mongoose/BSON casting with mocked I/O and simulated atomic reservations; they do not prove live replica failover or majority durability.
+
+Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this namespace. Changing the key or configuration changes the permutation and can collide with codes generated previously, even if counter IDs never repeat. Do not rotate keys by rolling out a new environment value. A future rotation requires an explicit namespace or collision/migration strategy. Existing links must continue to resolve from their persisted short-code mappings, without decrypting or recomputing them. URL persistence and rotation tooling remain future work.
+
 ## Planned features and phases
 
-Future phases will add MongoDB-backed URL creation with atomic ID range allocation and Base62 codes; aliases, expiration and deactivation; Redis-backed redirects; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance will own its allocated ID range; the counter will not be a separate microservice. Analytics failures must not block redirects.
+Future phases will integrate the internal generator with MongoDB-backed URL creation; aliases, expiration and deactivation; Redis-backed redirects; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.

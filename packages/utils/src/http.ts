@@ -2,21 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyServerOptions } from 'fastify';
 import type { ErrorResponse, ServiceName } from '@repo/types';
 
-export function loggerOptions(service: ServiceName, level: string, environment: 'development' | 'test' | 'production' = 'production'): Exclude<FastifyServerOptions['logger'], boolean | undefined> {
+export function loggerOptions(service: ServiceName, level: string): Exclude<FastifyServerOptions['logger'], boolean | undefined> {
   return {
     level,
     base: { service },
-    ...(environment === 'development' ? {
-      // Pino still serializes/redacts each record; the development destination displays its message.
-      stream: {
-        write(line: string): void {
-          const record: unknown = JSON.parse(line);
-          if (typeof record === 'object' && record !== null && 'msg' in record && typeof record.msg === 'string') {
-            process.stdout.write(record.msg + '\n');
-          }
-        },
-      },
-    } : {}),
     redact: {
       paths: ['req.headers.authorization', 'req.headers.cookie', 'req.body', 'res.headers["set-cookie"]', 'password', 'token'],
       remove: true,

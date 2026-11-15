@@ -2,6 +2,7 @@ import { loadEnvironment, validateEnvironment, z } from '@repo/config/env';
 import { mongoDBEnvironmentShape, validMongoDBPool } from '@repo/config/mongodb';
 import { mongodb } from './mongodb.js';
 import { initializeIndexes } from './indexes.js';
+import { initializeCounter } from './models/counter.js';
 
 try {
   const schema = z.object({
@@ -13,7 +14,8 @@ try {
   mongodb.initialize(env);
   await mongodb.connect();
   await initializeIndexes(mongodb.getConnection());
-  console.info(JSON.stringify({ message: 'MongoDB indexes initialized', environment: env.NODE_ENV }));
+  await initializeCounter(mongodb.getConnection());
+  console.info(JSON.stringify({ message: 'MongoDB indexes and URL counter initialized', environment: env.NODE_ENV }));
 } catch (error) {
   // Driver and index errors may include connection details or application data.
   console.error(JSON.stringify({ message: error instanceof Error && error.message.startsWith('Invalid environment configuration:') ? error.message : 'MongoDB initialization failed; check configuration, connectivity, permissions, and existing index data' }));
