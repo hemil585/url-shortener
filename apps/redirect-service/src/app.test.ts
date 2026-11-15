@@ -7,12 +7,52 @@ const env = parseEnv({ ...mongo, NODE_ENV: 'test' });
 const fakeDatabase = () => ({
   initialize: vi.fn(), connect: vi.fn(async () => {}),
   isConnected: vi.fn(() => true), disconnect: vi.fn(async () => {}),
+  getConnection: vi.fn(() => { throw new Error('Health checks must not query MongoDB'); }),
 });
 
+const fakeCache = () => ({ initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), get: vi.fn(async () => null), set: vi.fn(async () => {}), del: vi.fn(async () => {}) });
+
 describe('redirect-service', () => {
+  it('starts with MongoDB-backed readiness when Redis is unavailable and closes both dependencies', async () => {
+    const database = fakeDatabase();
+    const cache = fakeCache();
+    cache.connect.mockRejectedValueOnce(new Error('private Redis URL'));
+    const app = buildApp({ logger: false }, env, database, cache);
+    try {
+      expect((await app.inject('/health')).statusCode).toBe(200);
+      expect((await app.inject('/ready')).statusCode).toBe(200);
+      expect(cache.connect).toHaveBeenCalledTimes(1);
+      expect(cache.get).not.toHaveBeenCalled();
+      expect(database.getConnection).not.toHaveBeenCalled();
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(404);
+    } finally { await app.close(); }
+    expect(cache.disconnect).toHaveBeenCalledTimes(1);
+    expect(database.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('attempts MongoDB shutdown even if Redis cleanup fails', async () => {
+    const database = fakeDatabase();
+    const cache = fakeCache();
+    const app = buildApp({ logger: false }, env, database, cache);
+    await app.ready();
+    cache.disconnect.mockRejectedValueOnce(new Error('Redis close failed'));
+    await expect(app.close()).rejects.toThrow('Dependency cleanup failed');
+    expect(database.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates Redis settings without making Analytics or Code Generation depend on Redis', () => {
+    expect(parseEnv(mongo)).toMatchObject({ REDIS_URL: 'redis://localhost:6379', REDIS_CONNECT_TIMEOUT_MS: 1000, REDIS_COMMAND_TIMEOUT_MS: 200, URL_CACHE_TTL_SECONDS: 3600 });
+    for (const values of [
+      { REDIS_URL: 'http://localhost' }, { REDIS_URL: 'redis://localhost/not-a-db' }, { REDIS_URL: 'redis://localhost?secret=1' },
+      { REDIS_CONNECT_TIMEOUT_MS: '0' }, { REDIS_CONNECT_TIMEOUT_MS: '60001' }, { REDIS_COMMAND_TIMEOUT_MS: '-1' },
+      { REDIS_COMMAND_TIMEOUT_MS: '1.5' }, { URL_CACHE_TTL_SECONDS: '0' },
+    ]) expect(() => parseEnv({ ...mongo, ...values })).toThrow('Invalid environment configuration');
+    expect(parseEnv({ ...mongo, REDIS_URL: 'rediss://user:password@localhost:6380/2' }).REDIS_URL).toBe('rediss://user:password@localhost:6380/2');
+  });
+
   it('keeps health lightweight and reflects current database state in readiness', async () => {
     const database = fakeDatabase();
-    const app = buildApp({ logger: false }, env, database);
+    const app = buildApp({ logger: false }, env, database, fakeCache());
     try {
       const health = await app.inject('/health');
       expect(health.statusCode).toBe(200);
@@ -35,7 +75,7 @@ describe('redirect-service', () => {
     const database = fakeDatabase();
     database.isConnected.mockReturnValue(false);
     database.connect.mockRejectedValueOnce(new Error('MongoDB connection failed'));
-    const app = buildApp({ logger: false }, env, database);
+    const app = buildApp({ logger: false }, env, database, fakeCache());
     await expect(app.ready()).rejects.toThrow('MongoDB connection failed');
     expect(app.server.listening).toBe(false);
     try { await app.close(); } finally {

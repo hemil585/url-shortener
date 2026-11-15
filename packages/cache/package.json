@@ -4,6 +4,26 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./package.json": "./package.json"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@repo/config": "workspace:*",
+    "@repo/types": "workspace:*",
+    "redis": "6.3.1"
+  },
+  "devDependencies": {
+    "vitest": "5.1.0"
   }
 }

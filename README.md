@@ -21,7 +21,7 @@ packages/
   types/                      Shared contracts
   utils/                      Base62, health, logging, request ID, and HTTP error utilities
   database/                   Mongoose singleton, URL/Counter models, and indexes
-  cache/                      Future Redis client utilities
+  cache/                      Optional Redis lifecycle and URL cache helpers
   messaging/                  Future Kafka client utilities
   analytics-db/               Future ClickHouse client utilities
 infra/
@@ -55,7 +55,7 @@ pnpm db:init
 pnpm dev
 ```
 
-If Corepack is unavailable, install pnpm 12.18.0 using your preferred pnpm installation method. Redirect and Code Generation Services require an accessible MongoDB deployment (local or Atlas). Analytics and the client can run without MongoDB. Redis, Kafka, and ClickHouse are not required.
+If Corepack is unavailable, install pnpm 12.18.0 using your preferred pnpm installation method. Redirect and Code Generation Services require an accessible MongoDB deployment (local or Atlas). Analytics and the client can run without MongoDB. Redis is optional for Redirect Service; Kafka and ClickHouse are not required.
 
 ## Local applications
 
@@ -83,14 +83,14 @@ Every application and shared package has a local `.env` and a tracked `.env.exam
 | Analytics Service | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL` |
 | Database package initialization | `NODE_ENV` and the five `MONGODB_*` variables above |
 | Client | `PORT`, `HOST`; `VITE_API_BASE_URL` is reserved for future API calls |
-| Cache package (future integration) | `REDIS_URL` |
+| Redirect Service Redis cache | `REDIS_URL`, `REDIS_CONNECT_TIMEOUT_MS`, `REDIS_COMMAND_TIMEOUT_MS`, `URL_CACHE_TTL_SECONDS` |
 | Messaging package (future integration) | `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_GROUP_ID` |
 | Analytics DB package (future integration) | `CLICKHOUSE_URL`, `CLICKHOUSE_DATABASE`, `CLICKHOUSE_USERNAME`, `CLICKHOUSE_PASSWORD` |
 | Config, Types, Utils packages | None; their environment files are empty |
 
 The client dev server and build preview read `PORT` and `HOST` from `apps/client/.env`, with defaults of 3000 and 0.0.0.0. Process settings override file values; explicit Vite CLI flags can override the server settings. Both values are validated, and the config resolves the client directory independently of the shell directory. Backend HTTP and MongoDB variables are already consumed through each service’s validated environment object and the Mongoose connection options.
 
-The client API URL and Redis/Kafka/ClickHouse keys are naming suggestions for deferred integrations; current application code does not consume them. Templates intentionally contain no values. After copying a template, fill required keys and either set optional values or remove their blank entries so schema defaults apply. Keep the same intended MongoDB deployment and database name in both services and the database initialization package.
+The client API URL and Kafka/ClickHouse keys are naming suggestions for deferred integrations. Redirect Service now consumes its Redis settings; shared cache configuration comes from the service, without loading the cache package’s `.env`. Templates intentionally contain no values. After copying a template, fill required keys and either set optional values or remove their blank entries so schema defaults apply. Keep the same intended MongoDB deployment and database name in both services and the database initialization package.
 
 Analytics Service keeps Fastify setup in `app.ts` and process startup/shutdown in `index.ts`. Its `src/routes/`, `src/services/`, and `src/consumers/` modules separate HTTP handlers, service logic, and the background lifecycle. The consumer currently only logs startup/shutdown; Kafka processing, ClickHouse storage, and analytics query endpoints remain unimplemented. The HTTP server keeps the process alive, replacing the standalone worker’s idle timer.
 
@@ -153,7 +153,7 @@ Keep the secret in the service-local `.env` or deployment environment, never in 
 
 `@repo/utils/base62` exports pure bigint encoding/decoding and six-character formatting with the fixed alphabet `0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ`. The numeric domain is 0–56,800,235,583. IDs 1–56,800,235,584 map to that domain by subtracting one, then undergo AES-256 FF1 with radix 62, six digits and an empty tweak before Base62 formatting. FF1 is a keyed bijection, so distinct IDs produce distinct codes under the same configuration. Padding never truncates an out-of-range value. With whole-block reservation, fewer than one block of IDs can remain unreserved at the upper limit; a smaller block size can use that tail. Failed or abandoned reservations also consume capacity.
 
-The sole new dependency is pinned `@noble/ciphers@2.4.0`: ESM, TypeScript declarations, Node >=20.19 compatibility, no runtime dependencies, and maintained FF1 support. FF1 is specified by [NIST SP 800-38G](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38G.pdf); this 56.8-billion-element domain also exceeds the million-element minimum in the [2025 revision draft](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38Gr1.2pd.pdf). The library documents an independent Cure53 audit associated with v1.0.0 and subsequent self-reviews. The [audit report](https://cure53.de/audit-report_noble-crypto-libs.pdf) covers the earlier source, not the exact current version; [later changes](https://github.com/paulmillr/noble-ciphers/blob/main/CHANGELOG.md) include FF1 hardening. JavaScript AES/BigInt do not guarantee constant-time behavior. No custom cipher, truncated hash, or random-code fallback is used.
+Code generation uses pinned `@noble/ciphers@2.4.0`: ESM, TypeScript declarations, Node >=20.19 compatibility, no runtime dependencies, and maintained FF1 support. FF1 is specified by [NIST SP 800-38G](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38G.pdf); this 56.8-billion-element domain also exceeds the million-element minimum in the [2025 revision draft](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-38Gr1.2pd.pdf). The library documents an independent Cure53 audit associated with v1.0.0 and subsequent self-reviews. The [audit report](https://cure53.de/audit-report_noble-crypto-libs.pdf) covers the earlier source, not the exact current version; [later changes](https://github.com/paulmillr/noble-ciphers/blob/main/CHANGELOG.md) include FF1 hardening. JavaScript AES/BigInt do not guarantee constant-time behavior. No custom cipher, truncated hash, or random-code fallback is used.
 
 Six characters provide about 35.7 bits of address space: codes conceal neighboring IDs but are not authentication secrets, and valid links become easier to guess as the namespace fills. Tests include a NIST AES-256 vector, domain boundaries, inverse checks, and distinct outputs across 20,000 inputs; the uniqueness guarantee comes from the permutation, not that finite sample. Database tests exercise installed Mongoose/BSON casting with mocked I/O and simulated atomic reservations; they do not prove live replica failover or majority durability.
 
@@ -184,6 +184,39 @@ Expiration accepts valid ISO timestamps with `Z` or an explicit offset, strictly
 Errors keep the existing `{ error: { code, message, requestId } }` format and `X-Request-ID`. Invalid bodies return 400 `VALIDATION_ERROR`. Private driver messages are not passed into API responses or URL-creation failure logs. `/health`, `/ready`, the development test endpoint, counter provisioning and graceful shutdown are preserved. The new endpoint persists mappings, but returned short URLs will resolve only after the redirect phase is implemented.
 
 Tests use Fastify injection, the real allocator/permutation with controlled reservations, mocked model inserts, real Mongoose document/casting tests with collection I/O mocked, and actual driver error types for classification. They include 1,000 concurrent URL creations without a live database. Live persistence and server-enforced uniqueness require a separately configured test database.
+
+## Redis URL cache
+
+Redirect Service now exposes internal `app.getUrlByCode(shortCode): Promise<UrlMapping | null>`. There is no HTTP redirect endpoint yet. `services/urls.ts` validates the code, tries the cache, falls back to one indexed Mongoose `findOne({ shortCode }).select(...).lean()` query, and schedules best-effort cache population. `packages/cache/src/redis.ts` owns the per-process connection; `packages/cache/src/urls.ts` owns key naming, validation, TTL and invalidation helpers. MongoDB failures propagate; cache failures fall back to MongoDB.
+
+| Redirect Service variable | Default |
+| --- | --- |
+| `REDIS_URL` | `redis://localhost:6379` (also supports `rediss://`, credentials and numeric database paths) |
+| `REDIS_CONNECT_TIMEOUT_MS` | 1000; integer 1–60000 |
+| `REDIS_COMMAND_TIMEOUT_MS` | 200; integer 1–60000 |
+| `URL_CACHE_TTL_SECONDS` | 3600; positive integer up to 2147483647 |
+
+Set these in `apps/redirect-service/.env`; process environment overrides the file. The `.env.example` contains variable names with blank values; fill values or remove blank lines to use defaults. The cache package's file documents the same names but is never loaded automatically. No Redis variables are required by Analytics or Code Generation Service. Negative caching is not implemented, so there is no negative TTL setting.
+
+Redis is optional at startup and for readiness. Startup waits for MongoDB, then attempts Redis within its configured connection deadline. Official `redis@6.3.1` owns reconnection with five bounded retries and backoff capped at 2000 ms plus jitter. Once retries are exhausted, the cache stays offline until an explicit service/lifecycle restart. Health checks never query Redis, and Redis-only failures never produce readiness 503. Shutdown drains HTTP, closes Redis with a bounded drain/forced destroy, and closes MongoDB even if cache cleanup fails.
+
+Commands disable offline queuing and cap the native queue at 128. Native command timeout/abort only cancels unsent commands, so an additional caller deadline bounds response waits too. Already-written operations may finish later; the queue cap limits retained work and late rejections are handled. Operation warnings are rate-limited and exclude raw driver errors/Redis URLs. See [node-redis command options](https://github.com/redis/node-redis/blob/master/docs/command-options.md) and [client configuration](https://github.com/redis/node-redis/blob/master/docs/client-configuration.md).
+
+Cache entries use `url:<shortCode>` and JSON containing only `longUrl`, `expiresAt` (ISO string or null), and `isActive`. Code case is preserved. Bad JSON, unexpected shapes, unsupported destination URLs, and oversized values are misses. Expired or disabled cached entries also fall back to MongoDB. An unknown MongoDB record returns null; an expired or disabled record returns its state without being cached, so the future redirect handler can distinguish it from a nonexistent record.
+
+TTL is `min(default TTL, floor(remaining lifetime in seconds))`. Expired, disabled, or less-than-one-second mappings are not populated. Redis SET uses absolute millisecond expiration (`PXAT`) so a delayed command cannot extend the URL lifetime. Cache expiration is independent of the stored URL's expiration, which must still be checked by the future handler at response time. Service/Redis clocks should be synchronized. No MongoDB TTL index or deletion is added.
+
+Concurrent lookups for the same code share one in-flight promise in each process. Promises are removed on success or rejection. The coalescing map is limited to 1024 active keys; additional keys bypass coalescing. Completed mappings are not retained in process memory. This reduces stampedes within one replica, without coordinating replicas or introducing distributed locks.
+
+`invalidateUrl(shortCode)` issues idempotent DEL for exactly the corresponding key; no broad flush or key scanning is used. Future URL changes must invalidate their entries. Best-effort invalidation and bounded TTL provide eventual consistency: a concurrent read can repopulate stale data after deletion, so DEL alone does not guarantee immediate revocation. Creation remains MongoDB-only; cache warming is intentionally omitted.
+
+For local Redis with the planned LFU policy:
+
+```sh
+redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy allkeys-lfu --save "" --appendonly no
+```
+
+`allkeys-lfu` evicts less frequently used keys when memory is constrained; TTL still governs each entry's expiry. These are [Redis server settings](https://redis.io/docs/latest/develop/reference/eviction/), never application CONFIG SET calls. Managed providers may expose different configuration controls. Full Docker deployment remains deferred. Tests mock Redis and MongoDB I/O; they do not require or modify a live Redis database.
 
 ## Planned features and phases
 

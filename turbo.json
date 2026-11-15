@@ -35,7 +35,9 @@
         "MONGODB_*",
         "COUNTER_*",
         "SHORT_CODE_*",
-        "SHORT_URL_BASE"
+        "SHORT_URL_BASE",
+        "REDIS_*",
+        "URL_CACHE_*"
       ]
     },
     "lint": {

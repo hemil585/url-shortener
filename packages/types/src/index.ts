@@ -20,3 +20,9 @@ export interface CreateUrlResponse {
   expiresAt: string | null;
   isCustomAlias: boolean;
 }
+
+export interface UrlMapping {
+  longUrl: string;
+  expiresAt: string | null;
+  isActive: boolean;
+}
