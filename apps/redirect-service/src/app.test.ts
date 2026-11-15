@@ -24,7 +24,7 @@ describe('redirect-service', () => {
       expect(cache.connect).toHaveBeenCalledTimes(1);
       expect(cache.get).not.toHaveBeenCalled();
       expect(database.getConnection).not.toHaveBeenCalled();
-      expect((await app.inject('/Ab123Z')).statusCode).toBe(404);
+      expect((await app.inject('/bad!')).statusCode).toBe(400);
     } finally { await app.close(); }
     expect(cache.disconnect).toHaveBeenCalledTimes(1);
     expect(database.disconnect).toHaveBeenCalledTimes(1);
@@ -65,7 +65,7 @@ describe('redirect-service', () => {
       expect(ready.statusCode).toBe(503);
       expect(ready.json()).toEqual({ status: 'not_ready', service: 'redirect-service' });
       expect((await app.inject('/health')).statusCode).toBe(200);
-      expect((await app.inject('/unknown')).statusCode).toBe(404);
+      expect((await app.inject('/unmatched/path')).statusCode).toBe(404);
       expect(database.connect).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }
     expect(database.disconnect).toHaveBeenCalledTimes(1);

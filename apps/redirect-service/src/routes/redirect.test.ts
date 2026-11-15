@@ -1,0 +1,218 @@
+import { Writable } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as databasePackage from '@repo/database';
+import type { UrlMapping } from '@repo/types';
+import { buildApp } from '../app.js';
+import { parseEnv } from '../config/env.js';
+import { loggerOptions } from '@repo/utils/http';
+
+afterEach(() => { vi.restoreAllMocks(); });
+const mapping: UrlMapping = { longUrl: 'https://example.com/products/123?q=a%2Fb#details', expiresAt: null, isActive: true };
+
+function setup(options = {}) {
+  const env = parseEnv({ NODE_ENV: 'test', MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test' });
+  const database = {
+    initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}),
+    isConnected: vi.fn(() => true), getConnection: vi.fn(() => ({} as ReturnType<typeof databasePackage.mongodb.getConnection>)),
+  };
+  const cache = {
+    initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}),
+    get: vi.fn<(key: string) => Promise<string | null>>(async () => null),
+    set: vi.fn(async () => {}), del: vi.fn(async () => {}),
+  };
+  const execute = vi.fn<() => Promise<Record<string, unknown> | null>>(async () => ({ longUrl: mapping.longUrl, isActive: true }));
+  const lean = vi.fn(() => ({ exec: execute }));
+  const select = vi.fn(() => ({ lean }));
+  const findOne = vi.fn(() => ({ select }));
+  vi.spyOn(databasePackage, 'getUrlModel').mockReturnValue({ findOne } as unknown as ReturnType<typeof databasePackage.getUrlModel>);
+  const app = buildApp({ logger: false, ...options }, env, database, cache);
+  return { app, database, cache, execute, findOne };
+}
+
+describe('GET /:code', () => {
+  it('encodes international destinations safely without changing existing percent escapes', async () => {
+    const { app, cache } = setup();
+    const longUrl = 'https://例え.jp/こんにちは?q=a%2Fb';
+    cache.get.mockResolvedValue(JSON.stringify({ ...mapping, longUrl }));
+    try {
+      const response = await app.inject('/Ab123Z');
+      expect(response.statusCode).toBe(302);
+      expect(response.headers.location).toBe(new URL(longUrl).href);
+      expect(response.headers.location).toContain('q=a%2Fb');
+    } finally { await app.close(); }
+  });
+
+  it.each(['Ab123Z', 'My_custom-Link', 'Ab12', 'a'.repeat(32)])('redirects valid codes/aliases with an empty 302 response (%s)', async code => {
+    const { app, cache, findOne } = setup();
+    cache.get.mockResolvedValue(JSON.stringify(mapping));
+    try {
+      const response = await app.inject(`/${code}`);
+      expect(response.statusCode).toBe(302);
+      expect(response.headers.location).toBe(mapping.longUrl);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.headers['x-request-id']).toBeTruthy();
+      expect(response.body).toBe('');
+      expect(response.headers['content-type']).toBeUndefined();
+      expect(cache.get).toHaveBeenCalledExactlyOnceWith(`url:${code}`);
+      expect(findOne).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('resolves cache misses through MongoDB and warms Redis without blocking', async () => {
+    const { app, findOne, cache } = setup();
+    cache.set.mockRejectedValueOnce(new Error('private Redis SET failure'));
+    try {
+      const response = await app.inject('/Ab123Z');
+      expect(response.statusCode).toBe(302);
+      expect(response.headers.location).toBe(mapping.longUrl);
+      expect(findOne).toHaveBeenCalledExactlyOnceWith({ shortCode: 'Ab123Z' });
+      expect(cache.set).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+
+  it('falls back on Redis failure or malformed payloads', async () => {
+    const { app, cache, execute } = setup();
+    try {
+      cache.get.mockRejectedValueOnce(new Error('redis://private:secret@host'));
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+      for (const value of ['{bad json', JSON.stringify({ ...mapping, longUrl: 'javascript:alert(1)' }), JSON.stringify({ ...mapping, userId: 'private' })]) {
+        cache.get.mockResolvedValueOnce(value);
+        expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+      }
+      expect(execute).toHaveBeenCalledTimes(4);
+    } finally { await app.close(); }
+  });
+
+  it('returns a consistent non-cacheable 404 for unknown codes', async () => {
+    const { app, execute } = setup();
+    execute.mockResolvedValue(null);
+    try {
+      const response = await app.inject('/Unknown');
+      expect(response.statusCode).toBe(404);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual({ error: { code: 'NOT_FOUND', message: 'Short URL not found', requestId: response.headers['x-request-id'] } });
+      expect((await app.inject('/unmatched/path')).headers['cache-control']).toBe('no-store');
+    } finally { await app.close(); }
+  });
+
+  it.each(['expired', 'equal', 'disabled'])('returns 410 for %s mappings, including stale cache entries', async state => {
+    const now = Date.parse('2030-01-01T00:00:00Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const expiresAt = state === 'disabled' ? null : new Date(now - (state === 'expired' ? 1000 : 0)).toISOString();
+    const { app, execute, cache } = setup();
+    cache.get.mockResolvedValue(JSON.stringify({ ...mapping, expiresAt, isActive: state !== 'disabled' }));
+    execute.mockResolvedValue({ longUrl: mapping.longUrl, isActive: state !== 'disabled', ...(expiresAt ? { expiresAt: new Date(expiresAt) } : {}) });
+    try {
+      const response = await app.inject('/Ab123Z');
+      expect(response.statusCode).toBe(410);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual({ error: { code: 'GONE', message: 'Short URL has expired or is disabled', requestId: response.headers['x-request-id'] } });
+      expect(cache.set).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('checks future expiration and checks again when lookup completes at expiration', async () => {
+    const now = Date.parse('2030-01-01T00:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const { app, cache, execute } = setup();
+    const expiring = { ...mapping, expiresAt: new Date(now + 1000).toISOString() };
+    cache.get.mockResolvedValue(JSON.stringify(expiring));
+    try {
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+      // Isolate the response-time check after an asynchronous resolver boundary.
+      vi.spyOn(app, 'getUrlByCode').mockImplementationOnce(async () => { clock.mockReturnValue(now + 1000); return expiring; });
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(410);
+      expect(execute).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('rejects malformed matching parameters before any cache or database work', async () => {
+    const { app, cache, findOne } = setup();
+    try {
+      for (const code of ['abc', 'a'.repeat(33), 'abc!', '-abcd', 'abcd_', 'ab%20cd', 'ab%2Fcd', '%C3%A9abc', 'ab%0D%0Acd']) {
+        const response = await app.inject(`/${code}`);
+        expect(response.statusCode, code).toBe(400);
+        expect(response.json().error.code).toBe('VALIDATION_ERROR');
+        expect(response.headers.location).toBeUndefined();
+      }
+      expect(cache.get).not.toHaveBeenCalled();
+      expect(findOne).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('preserves case when looking up MongoDB codes', async () => {
+    const { app, findOne, execute } = setup();
+    execute.mockResolvedValueOnce(null);
+    try {
+      expect((await app.inject('/mylink')).statusCode).toBe(404);
+      expect((await app.inject('/MyLink')).statusCode).toBe(302);
+      expect(findOne.mock.calls).toEqual([[{ shortCode: 'mylink' }], [{ shortCode: 'MyLink' }]]);
+    } finally { await app.close(); }
+  });
+
+  it.each([undefined, '', 'javascript:alert(1)', 'ftp://example.com', 'https://user:secret@example.com', 'https://example.com/\r\nX-Injected: yes', 'https://example.com/\u0000'])('fails safely for corrupted destination %s', async longUrl => {
+    const { app, execute } = setup();
+    execute.mockResolvedValue({ longUrl, isActive: true });
+    try {
+      const response = await app.inject('/Ab123Z');
+      expect(response.statusCode).toBe(500);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers['x-injected']).toBeUndefined();
+      expect(response.json().error.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(response.body).not.toContain('secret');
+    } finally { await app.close(); }
+  });
+
+  it('uses a valid cache hit during a MongoDB outage but returns 503 for misses', async () => {
+    const { app, database, findOne, cache } = setup();
+    await app.ready();
+    database.isConnected.mockReturnValue(false);
+    cache.get.mockResolvedValueOnce(JSON.stringify(mapping));
+    try {
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+      const missing = await app.inject('/OtherLink');
+      expect(missing.statusCode).toBe(503);
+      expect(missing.json().error.code).toBe('SERVICE_UNAVAILABLE');
+      expect(findOne).not.toHaveBeenCalled();
+      expect((await app.inject('/health')).statusCode).toBe(200);
+      expect((await app.inject('/ready')).statusCode).toBe(503);
+    } finally { await app.close(); }
+  });
+
+  it('classifies known driver failures as 503 and sanitizes unknown failures in responses and logs', async () => {
+    let logs = '';
+    const stream = new Writable({ write(chunk, _encoding, done) { logs += String(chunk); done(); } });
+    const { app, execute } = setup({ logger: { ...loggerOptions('redirect-service', 'info'), stream } });
+    const known = new Error('mongodb://private:password@host');
+    vi.spyOn(databasePackage, 'isDatabaseUnavailable').mockImplementation(error => error === known);
+    try {
+      execute.mockRejectedValueOnce(known);
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(503);
+      execute.mockRejectedValueOnce(new Error('private destination https://secret.example/password'));
+      const unexpected = await app.inject('/Ab123Z');
+      expect(unexpected.statusCode).toBe(500);
+      expect(unexpected.body).not.toContain('private');
+      expect(logs).not.toContain('password');
+      expect(logs).not.toContain('secret.example');
+    } finally { await app.close(); }
+  });
+
+  it('coalesces concurrent HTTP misses and responds once per request', async () => {
+    const { app, execute, cache } = setup();
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    execute.mockImplementation(async () => { await barrier; return { longUrl: mapping.longUrl, isActive: true }; });
+    try {
+      const requests = Promise.all(Array.from({ length: 500 }, () => app.inject('/Ab123Z')));
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+      release();
+      const responses = await requests;
+      expect(responses.every(response => response.statusCode === 302 && response.body === '')).toBe(true);
+      expect(new Set(responses.map(response => response.headers['x-request-id'])).size).toBe(500);
+      expect(cache.get).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally { release(); await app.close(); }
+  });
+});

@@ -56,6 +56,7 @@ describe('URL cache', () => {
       '{bad', 'null', '[]', '{}', 'x'.repeat(17000),
       JSON.stringify({ ...mapping, isActive: 'true' }), JSON.stringify({ ...mapping, userId: 'private' }),
       JSON.stringify({ ...mapping, longUrl: 'javascript:alert(1)' }),
+      JSON.stringify({ ...mapping, longUrl: 'https://@example.com' }),
       JSON.stringify({ ...mapping, expiresAt: 'not-a-date' }),
       JSON.stringify({ ...mapping, expiresAt: '2000-01-01T00:00:00Z' }),
       JSON.stringify({ ...mapping, isActive: false }),

@@ -2,7 +2,7 @@
 
 An incremental TypeScript URL shortener project for demonstrating service isolation, distributed ID allocation, caching, asynchronous event processing, and containerized deployment.
 
-The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. Redirection, authentication, and analytics remain future phases.
+The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. HTTP redirects with Redis fallback are implemented; authentication and analytics remain future phases.
 
 ## Stack
 
@@ -13,7 +13,7 @@ Node.js 24 LTS, pnpm 12, Turborepo, strict TypeScript 6, React 19, Vite 8, Tailw
 ```text
 apps/
   client/                     React homepage with Vite and Tailwind CSS
-  redirect-service/           Liveness/readiness endpoints (future redirects)
+  redirect-service/           HTTP redirection with Redis cache-aside and health endpoints
   code-generation-service/    URL creation, aliases, expiration and code generation
   analytics-service/          Liveness/readiness and background consumer lifecycle
 packages/
@@ -157,7 +157,7 @@ Code generation uses pinned `@noble/ciphers@2.4.0`: ESM, TypeScript declarations
 
 Six characters provide about 35.7 bits of address space: codes conceal neighboring IDs but are not authentication secrets, and valid links become easier to guess as the namespace fills. Tests include a NIST AES-256 vector, domain boundaries, inverse checks, and distinct outputs across 20,000 inputs; the uniqueness guarantee comes from the permutation, not that finite sample. Database tests exercise installed Mongoose/BSON casting with mocked I/O and simulated atomic reservations; they do not prove live replica failover or majority durability.
 
-Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this namespace. Changing the key or configuration changes the permutation and can collide with codes generated previously, even if counter IDs never repeat. Do not rotate keys by rolling out a new environment value. A future rotation requires an explicit namespace or collision/migration strategy. Existing links must continue to resolve from their persisted short-code mappings, without decrypting or recomputing them. Redirect handling and rotation tooling remain future work.
+Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this namespace. Changing the key or configuration changes the permutation and can collide with codes generated previously, even if counter IDs never repeat. Do not rotate keys by rolling out a new environment value. A future rotation requires an explicit namespace or collision/migration strategy. Existing links must continue to resolve from their persisted short-code mappings, without decrypting or recomputing them. Key-rotation tooling remains future work.
 
 ## URL creation API
 
@@ -181,13 +181,30 @@ Expiration accepts valid ISO timestamps with `Z` or an explicit offset, strictly
 
 `services/urls.ts` inserts through the existing Mongoose URL model, setting active/custom flags and allowing Mongoose to supply timestamps and ObjectId. No fake user ID is assigned. The normal creation path performs one insert with no existence lookup. Actual MongoDB duplicate-key errors on the `shortCode` index produce 409 `ALIAS_ALREADY_EXISTS` for aliases; generated-code conflicts are logged and retried with fresh IDs, up to three total attempts. Other duplicate indexes are not treated as alias conflicts. Failed insert IDs are never returned to the allocator. Exhausted collisions and unexpected failures return sanitized 500 responses. Known disconnections or driver network/server-selection failures return 503; ambiguous generator failures remain 500 when availability cannot be established. Clients must not assume a timed-out insert did not commit; this phase does not provide request idempotency.
 
-Errors keep the existing `{ error: { code, message, requestId } }` format and `X-Request-ID`. Invalid bodies return 400 `VALIDATION_ERROR`. Private driver messages are not passed into API responses or URL-creation failure logs. `/health`, `/ready`, the development test endpoint, counter provisioning and graceful shutdown are preserved. The new endpoint persists mappings, but returned short URLs will resolve only after the redirect phase is implemented.
+Errors keep the existing `{ error: { code, message, requestId } }` format and `X-Request-ID`. Invalid bodies return 400 `VALIDATION_ERROR`. Private driver messages are not passed into API responses or URL-creation failure logs. `/health`, `/ready`, the development test endpoint, counter provisioning and graceful shutdown are preserved. The endpoint persists mappings; returned short URLs resolve through Redirect Service.
 
 Tests use Fastify injection, the real allocator/permutation with controlled reservations, mocked model inserts, real Mongoose document/casting tests with collection I/O mocked, and actual driver error types for classification. They include 1,000 concurrent URL creations without a live database. Live persistence and server-enforced uniqueness require a separately configured test database.
 
+## HTTP redirection
+
+`GET /:code` on Redirect Service (default port 3001) resolves both six-character generated codes and 4–32 character custom aliases, preserving case. `schemas/redirect.ts` reuses the existing namespace grammar; `routes/redirect.ts` handles HTTP responses through the existing resolver. `/health` and `/ready` remain static endpoints.
+
+```sh
+curl -i http://localhost:3001/MyLink
+# Active stored mapping: 302 Found, Location: <stored destination>, empty body
+```
+
+Create the mapping first with `POST http://localhost:3002/api/v1/urls`. The development `/test/short-code` endpoint generates codes without storing mappings, so those codes alone return 404. Redirect Service never contacts Code Generation Service to resolve a code.
+
+The handler returns an empty 302 with `Location` and `Cache-Control: no-store` for valid active mappings. It validates the destination and rechecks expiration immediately before responding; it never decodes Base62 or decrypts codes. International destinations are converted to ASCII URI form for the header without double-encoding existing percent escapes. No destination is fetched. Invalid/corrupted stored mappings fail safely with sanitized 500 errors and no Location header.
+
+Missing mappings return 404 `NOT_FOUND`; expired (including expiration exactly at server time) or disabled mappings return 410 `GONE`. Matching invalid code parameters return 400 `VALIDATION_ERROR`. Unmatched paths retain 404. Errors keep `{ error: { code, message, requestId } }` and `X-Request-ID`; 404/410 responses also use no-store. Known MongoDB disconnection or driver availability errors on cache misses return 503 `SERVICE_UNAVAILABLE`, while unexpected errors return 500. A valid cache hit can still redirect during a temporary MongoDB outage, although `/ready` continues reporting the required MongoDB state.
+
+Best-effort invalidation and TTL provide eventual consistency, so an older active cache entry may remain usable until invalidated or expired. Immediate revocation across concurrent requests is not guaranteed. Expired/disabled documents are retained and codes are never reused. Kafka and analytics publishing remain deferred.
+
 ## Redis URL cache
 
-Redirect Service now exposes internal `app.getUrlByCode(shortCode): Promise<UrlMapping | null>`. There is no HTTP redirect endpoint yet. `services/urls.ts` validates the code, tries the cache, falls back to one indexed Mongoose `findOne({ shortCode }).select(...).lean()` query, and schedules best-effort cache population. `packages/cache/src/redis.ts` owns the per-process connection; `packages/cache/src/urls.ts` owns key naming, validation, TTL and invalidation helpers. MongoDB failures propagate; cache failures fall back to MongoDB.
+Redirect Service now exposes internal `app.getUrlByCode(shortCode): Promise<UrlMapping | null>`. The HTTP `GET /:code` route uses this resolver. `services/urls.ts` validates the code, tries the cache, falls back to one indexed Mongoose `findOne({ shortCode }).select(...).lean()` query, and schedules best-effort cache population. `packages/cache/src/redis.ts` owns the per-process connection; `packages/cache/src/urls.ts` owns key naming, validation, TTL and invalidation helpers. MongoDB failures propagate; cache failures fall back to MongoDB.
 
 | Redirect Service variable | Default |
 | --- | --- |
@@ -202,9 +219,9 @@ Redis is optional at startup and for readiness. Startup waits for MongoDB, then 
 
 Commands disable offline queuing and cap the native queue at 128. Native command timeout/abort only cancels unsent commands, so an additional caller deadline bounds response waits too. Already-written operations may finish later; the queue cap limits retained work and late rejections are handled. Operation warnings are rate-limited and exclude raw driver errors/Redis URLs. See [node-redis command options](https://github.com/redis/node-redis/blob/master/docs/command-options.md) and [client configuration](https://github.com/redis/node-redis/blob/master/docs/client-configuration.md).
 
-Cache entries use `url:<shortCode>` and JSON containing only `longUrl`, `expiresAt` (ISO string or null), and `isActive`. Code case is preserved. Bad JSON, unexpected shapes, unsupported destination URLs, and oversized values are misses. Expired or disabled cached entries also fall back to MongoDB. An unknown MongoDB record returns null; an expired or disabled record returns its state without being cached, so the future redirect handler can distinguish it from a nonexistent record.
+Cache entries use `url:<shortCode>` and JSON containing only `longUrl`, `expiresAt` (ISO string or null), and `isActive`. Code case is preserved. Bad JSON, unexpected shapes, unsupported destination URLs, and oversized values are misses. Expired or disabled cached entries also fall back to MongoDB. An unknown MongoDB record returns null; an expired or disabled record returns its state without being cached, so the redirect handler distinguishes it from a nonexistent record.
 
-TTL is `min(default TTL, floor(remaining lifetime in seconds))`. Expired, disabled, or less-than-one-second mappings are not populated. Redis SET uses absolute millisecond expiration (`PXAT`) so a delayed command cannot extend the URL lifetime. Cache expiration is independent of the stored URL's expiration, which must still be checked by the future handler at response time. Service/Redis clocks should be synchronized. No MongoDB TTL index or deletion is added.
+TTL is `min(default TTL, floor(remaining lifetime in seconds))`. Expired, disabled, or less-than-one-second mappings are not populated. Redis SET uses absolute millisecond expiration (`PXAT`) so a delayed command cannot extend the URL lifetime. Cache expiration is independent of the stored URL's expiration, which is checked again by the redirect handler at response time. Service/Redis clocks should be synchronized. No MongoDB TTL index or deletion is added.
 
 Concurrent lookups for the same code share one in-flight promise in each process. Promises are removed on success or rejection. The coalescing map is limited to 1024 active keys; additional keys bypass coalescing. Completed mappings are not retained in process memory. This reduces stampedes within one replica, without coordinating replicas or introducing distributed locks.
 
@@ -220,6 +237,6 @@ redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy a
 
 ## Planned features and phases
 
-Future phases will add URL management and deactivation; Redis-backed redirects; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
+Future phases will add URL management and deactivation; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.

@@ -8,6 +8,7 @@ import type { MongoDB } from '@repo/database';
 import type { Env } from './config/env.js';
 import { healthRoutes } from './routes/health.js';
 import { createUrlResolver } from './services/urls.js';
+import { redirectRoutes } from './routes/redirect.js';
 
 declare module 'fastify' {
   interface FastifyInstance { getUrlByCode(code: string): Promise<UrlMapping | null> }
@@ -34,6 +35,7 @@ export function buildApp(
   const resolver = createUrlResolver({
     model: () => getUrlModel(database.getConnection()),
     cache: createUrlCache(cache), ttlSeconds: env.URL_CACHE_TTL_SECONDS,
+    isConnected: () => database.isConnected(),
   });
 
   app.decorate('getUrlByCode', resolver.getUrlByCode);
@@ -52,6 +54,11 @@ export function buildApp(
   const isReady = () => httpReady() && database.isConnected();
 
   app.register(async (instance) => { healthRoutes(instance, isReady); });
+  app.register(async (instance) => { redirectRoutes(instance, () => database.isConnected()); });
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (reply.statusCode === 404 || reply.statusCode === 410) reply.header('Cache-Control', 'no-store');
+    return payload;
+  });
 
   return app;
 }

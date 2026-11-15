@@ -15,7 +15,11 @@ export function urlCacheKey(code: string): string {
 const mappingSchema = z.strictObject({
   longUrl: z.string().min(1).max(8192).refine(value => {
     if (!/^https?:\/\/[^/]/i.test(value) || /[\s\\]/u.test(value) || Array.from(value).some(character => character.charCodeAt(0) < 32 || (character.charCodeAt(0) >= 127 && character.charCodeAt(0) <= 159))) return false;
-    try { const url = new URL(value); return !!url.hostname && !url.username && !url.password; }
+    try {
+      const url = new URL(value);
+      const authority = value.slice(value.indexOf('://') + 3).split(/[/?#]/, 1)[0]!;
+      return !!url.hostname && !url.username && !url.password && !authority.includes('@');
+    }
     catch { return false; }
   }),
   expiresAt: z.iso.datetime({ offset: true }).nullable(),

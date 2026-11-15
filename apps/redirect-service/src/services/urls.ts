@@ -1,11 +1,13 @@
 import type { getUrlModel } from '@repo/database';
 import { cacheTtl, isValidShortCode, parseUrlMapping } from '@repo/cache';
 import type { UrlMapping } from '@repo/types';
+import { HttpError } from '@repo/utils/http';
 
 export function createUrlResolver(dependencies: {
   model: () => ReturnType<typeof getUrlModel>;
   cache: { getCachedUrl(code: string): Promise<UrlMapping | null>; setCachedUrl(code: string, mapping: UrlMapping, ttl: number): Promise<void> };
   ttlSeconds: number;
+  isConnected?: () => boolean;
 }) {
   const inFlight = new Map<string, Promise<UrlMapping | null>>();
   // Coalescing is per process and stores promises only; no L1 cache.
@@ -15,6 +17,9 @@ export function createUrlResolver(dependencies: {
       const cached = parseUrlMapping(await dependencies.cache.getCachedUrl(code));
       if (cached && cached.isActive && (cached.expiresAt === null || Date.parse(cached.expiresAt) > Date.now())) return cached;
     } catch { /* A cache failure is a miss. MongoDB failures below must propagate. */ }
+    if (dependencies.isConnected && !dependencies.isConnected()) {
+      throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable');
+    }
     const document = await dependencies.model().findOne({ shortCode: code })
       .select({ _id: 0, longUrl: 1, expiresAt: 1, isActive: 1 }).lean().exec();
     if (!document) return null;
@@ -28,7 +33,7 @@ export function createUrlResolver(dependencies: {
       // Schedule best-effort population without holding up the MongoDB response.
       void Promise.resolve().then(() => dependencies.cache.setCachedUrl(code, mapping, ttl)).catch(() => { });
     }
-    // Keep disabled/expired state so the future HTTP handler can distinguish it from null.
+    // Keep disabled/expired state so the HTTP handler can distinguish it from null.
     return mapping;
   }
 
