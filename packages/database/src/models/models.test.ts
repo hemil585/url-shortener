@@ -11,6 +11,20 @@ afterEach(() => { vi.restoreAllMocks(); });
 afterAll(async () => { await connection.destroy(); });
 
 describe('URL model', () => {
+  it('creates URL mappings with MongoDB dates, defaults, and Mongoose timestamps', async () => {
+    const insert = vi.spyOn(Url.collection, 'insertOne').mockImplementation(async document => {
+      if (!document._id) throw new Error('Expected Mongoose to assign an ObjectId');
+      return { acknowledged: true, insertedId: document._id };
+    });
+    const expiresAt = new Date('2099-12-31T23:59:59Z');
+    const document = await Url.create({ shortCode: 'My_Link', longUrl: 'https://example.com/a%2Fb', expiresAt, isActive: true, isCustomAlias: true });
+    expect(document.createdAt).toBeInstanceOf(Date);
+    expect(document.updatedAt).toBeInstanceOf(Date);
+    expect(document.userId).toBeUndefined();
+    expect(insert.mock.calls[0]?.[0]).toMatchObject({ shortCode: 'My_Link', longUrl: 'https://example.com/a%2Fb', expiresAt, isActive: true, isCustomAlias: true, createdAt: document.createdAt, updatedAt: document.updatedAt });
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+
   it('validates required fields, defaults, case, and optional expiration', async () => {
     const url = new Url({ shortCode: ' AbC12 ', longUrl: ' https://example.com/path ' });
     await expect(url.validate()).resolves.toBeUndefined();

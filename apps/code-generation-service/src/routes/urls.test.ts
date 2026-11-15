@@ -1,0 +1,210 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as databasePackage from '@repo/database';
+import { buildApp } from '../app.js';
+import { parseEnv } from '../config/env.js';
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+const aliasConflict = new Error('private duplicate-key details');
+const otherDuplicate = new Error('private duplicate _id');
+const networkFailure = new Error('mongodb://user:password@private-host');
+
+function setup() {
+  const env = parseEnv({
+    NODE_ENV: 'test', MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test',
+    SHORT_CODE_PERMUTATION_KEY: '01'.repeat(32), SHORT_URL_BASE: 'https://sho.rt///',
+    COUNTER_BLOCK_SIZE: '100', COUNTER_PREFETCH_THRESHOLD: '0',
+  });
+  const stored = new Map<string, Record<string, unknown>>();
+  const insert = vi.fn(async (input: Record<string, unknown>) => {
+    const code = input.shortCode as string;
+    if (stored.has(code)) throw aliasConflict;
+    const document = { ...input, _id: String(stored.size + 1), createdAt: new Date(), updatedAt: new Date() };
+    stored.set(code, document);
+    return document;
+  });
+  const model = { create: insert } as unknown as ReturnType<typeof databasePackage.getUrlModel>;
+  const getModel = vi.spyOn(databasePackage, 'getUrlModel').mockReturnValue(model);
+  vi.spyOn(databasePackage, 'isShortCodeConflict').mockImplementation(error => error === aliasConflict);
+  vi.spyOn(databasePackage, 'isDatabaseUnavailable').mockImplementation(error => error === networkFailure);
+  const connection = {} as ReturnType<typeof databasePackage.mongodb.getConnection>;
+  const database = {
+    initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}),
+    isConnected: vi.fn(() => true), getConnection: vi.fn(() => connection),
+  };
+  let highest = 0n;
+  const reserve = vi.fn((_: unknown, update: { $inc: { value: bigint } }) => ({
+    async exec() { highest += update.$inc.value; return { value: highest }; },
+  }));
+  vi.spyOn(databasePackage, 'getCounterModel').mockReturnValue({ findOneAndUpdate: reserve } as unknown as ReturnType<typeof databasePackage.getCounterModel>);
+  const app = buildApp({ logger: false }, env, database);
+  const generate = vi.spyOn(app, 'generateShortCode');
+  const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/v1/urls', payload: JSON.stringify(payload), headers: { 'content-type': 'application/json' } });
+  return { app, post, insert, stored, generate, reserve, database, getModel };
+}
+
+describe('POST /api/v1/urls', () => {
+  it('persists automatic codes with one insert and returns only public fields', async () => {
+    const { app, post, insert, generate, reserve } = setup();
+    try {
+      const response = await post({ longUrl: 'https://example.com/products/123?q=A%2FB#details' });
+      expect(response.statusCode).toBe(201);
+      const body = response.json();
+      expect(body).toEqual({ id: '1', shortCode: expect.stringMatching(/^[0-9a-zA-Z]{6}$/), shortUrl: `https://sho.rt/${body.shortCode}`,
+        longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: null, isCustomAlias: false });
+      expect(Number.isFinite(Date.parse(body.createdAt))).toBe(true);
+      expect(insert).toHaveBeenCalledExactlyOnceWith({ shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false });
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(reserve).toHaveBeenCalledTimes(1);
+      expect(response.headers['x-request-id']).toBeTruthy();
+    } finally { await app.close(); }
+  });
+
+  it('generates and stores 1000 distinct codes under concurrent requests using block reservations', async () => {
+    const { app, post, stored, reserve, insert } = setup();
+    try {
+      const responses = await Promise.all(Array.from({ length: 1000 }, () => post({ longUrl: 'https://example.com' })));
+      expect(responses.every(response => response.statusCode === 201)).toBe(true);
+      expect(new Set(responses.map(response => response.json().shortCode)).size).toBe(1000);
+      expect(stored.size).toBe(1000);
+      expect(insert).toHaveBeenCalledTimes(1000);
+      expect(reserve).toHaveBeenCalledTimes(10);
+    } finally { await app.close(); }
+  });
+
+  it('stores case-sensitive custom aliases and timezone-aware expiration without allocating IDs', async () => {
+    const { app, post, stored, generate, reserve } = setup();
+    try {
+      for (const customAlias of ['MyLink', 'mylink']) {
+        const response = await post({ longUrl: 'https://example.com', customAlias, expiresAt: '2099-12-31T23:59:59+05:30' });
+        expect(response.statusCode).toBe(201);
+        expect(response.json()).toMatchObject({ shortCode: customAlias, shortUrl: `https://sho.rt/${customAlias}`, isCustomAlias: true, expiresAt: '2099-12-31T18:29:59.000Z' });
+        expect(stored.get(customAlias)?.expiresAt).toEqual(new Date('2099-12-31T18:29:59Z'));
+      }
+      expect(generate).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('keeps existing aliases unavailable, including expired and disabled documents', async () => {
+    const { app, post, stored, generate } = setup();
+    stored.set('oldlink', { isActive: false, expiresAt: new Date('2000-01-01') });
+    try {
+      const response = await post({ longUrl: 'https://example.com', customAlias: 'oldlink' });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toEqual({ error: { code: 'ALIAS_ALREADY_EXISTS', message: 'This custom alias is already taken', requestId: response.headers['x-request-id'] } });
+      expect(stored.get('oldlink')?.isActive).toBe(false);
+      expect(generate).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('retries generated collisions with new IDs and never overwrites existing documents', async () => {
+    const { app, post, stored, generate, insert } = setup();
+    stored.set('Ab123Z', { longUrl: 'https://original.example' });
+    generate.mockResolvedValueOnce('Ab123Z').mockResolvedValueOnce('Cd456X');
+    try {
+      const response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(201);
+      expect(response.json().shortCode).toBe('Cd456X');
+      expect(generate).toHaveBeenCalledTimes(2);
+      expect(insert).toHaveBeenCalledTimes(2);
+      expect(stored.get('Ab123Z')?.longUrl).toBe('https://original.example');
+    } finally { await app.close(); }
+  });
+
+  it('stops after three generated collisions with a sanitized server error', async () => {
+    const { app, post, insert, generate } = setup();
+    insert.mockRejectedValue(aliasConflict);
+    try {
+      const response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(generate).toHaveBeenCalledTimes(3);
+      expect(insert).toHaveBeenCalledTimes(3);
+      expect(response.body).not.toContain('duplicate');
+    } finally { await app.close(); }
+  });
+
+  it('rejects invalid bodies before accessing MongoDB or allocating a code', async () => {
+    const { app, post, insert, generate, getModel } = setup();
+    try {
+      for (const payload of [{}, { longUrl: 'javascript:alert(1)' }, { longUrl: 'https://user:secret@example.com' },
+        { longUrl: 'https://example.com', customAlias: 'ADMIN' }, { longUrl: 'https://example.com', userId: 'fake-user' },
+        { longUrl: 'https://example.com', expiresAt: '2000-01-01T00:00:00Z' }, { longUrl: 'https://example.com', unknown: true }]) {
+        const response = await post(payload);
+        expect(response.statusCode).toBe(400);
+        expect(response.json()).toEqual({ error: { code: 'VALIDATION_ERROR', message: 'Request validation failed', requestId: response.headers['x-request-id'] } });
+        expect(response.body).not.toContain('secret');
+      }
+      expect(insert).not.toHaveBeenCalled();
+      expect(generate).not.toHaveBeenCalled();
+      expect(getModel).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('returns 503 for known dependency failures without exposing private details', async () => {
+    const { app, post, insert, generate, database } = setup();
+    try {
+      database.isConnected.mockReturnValue(false);
+      let response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(503);
+      expect(generate).not.toHaveBeenCalled();
+      expect((await app.inject('/ready')).statusCode).toBe(503);
+      expect((await app.inject('/health')).statusCode).toBe(200);
+      database.isConnected.mockReturnValue(true);
+      expect((await app.inject('/ready')).statusCode).toBe(200);
+      insert.mockRejectedValueOnce(networkFailure);
+      response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(503);
+      generate.mockRejectedValueOnce(networkFailure);
+      response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error.code).toBe('SERVICE_UNAVAILABLE');
+      expect(response.body).not.toContain('password');
+    } finally { await app.close(); }
+  });
+
+  it('does not retry unknown inserts or unrelated duplicate keys and never reuses a failed ID', async () => {
+    const { app, post, insert, generate } = setup();
+    try {
+      for (const error of [otherDuplicate, new Error('private persistence failure')]) {
+        insert.mockRejectedValueOnce(error);
+        const response = await post({ longUrl: 'https://example.com', customAlias: 'customLink' });
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe('INTERNAL_SERVER_ERROR');
+        expect(response.body).not.toContain('private');
+      }
+      generate.mockResolvedValueOnce('Failed').mockResolvedValueOnce('New123');
+      insert.mockRejectedValueOnce(new Error('insert failed'));
+      expect((await post({ longUrl: 'https://example.com' })).statusCode).toBe(500);
+      const response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(201);
+      expect(response.json().shortCode).toBe('New123');
+      expect(generate).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
+  it('does not attempt persistence after an unexpected generator failure', async () => {
+    const { app, post, insert, generate } = setup();
+    generate.mockRejectedValueOnce(new Error('private generator internals'));
+    try {
+      const response = await post({ longUrl: 'https://example.com' });
+      expect(response.statusCode).toBe(500);
+      expect(response.body).not.toContain('private');
+      expect(insert).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it('rechecks expiration after waiting for code generation and before inserting', async () => {
+    const { app, post, generate, insert } = setup();
+    const initial = new Date('2030-01-01T00:00:00Z').getTime();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial);
+    generate.mockImplementationOnce(async () => { clock.mockReturnValue(initial + 1000); return 'Ab123Z'; });
+    try {
+      const response = await post({ longUrl: 'https://example.com', expiresAt: '2030-01-01T00:00:01Z' });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe('VALIDATION_ERROR');
+      expect(insert).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+});

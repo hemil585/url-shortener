@@ -2,7 +2,7 @@
 
 An incremental TypeScript URL shortener project for demonstrating service isolation, distributed ID allocation, caching, asynchronous event processing, and containerized deployment.
 
-The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, and internal six-character code generation. It does not yet persist short links, redirect URLs, or provide authentication or analytics.
+The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. Redirection, authentication, and analytics remain future phases.
 
 ## Stack
 
@@ -14,7 +14,7 @@ Node.js 24 LTS, pnpm 12, Turborepo, strict TypeScript 6, React 19, Vite 8, Tailw
 apps/
   client/                     React homepage with Vite and Tailwind CSS
   redirect-service/           Liveness/readiness endpoints (future redirects)
-  code-generation-service/    Internal ID allocation and code generation; health endpoints
+  code-generation-service/    URL creation, aliases, expiration and code generation
   analytics-service/          Liveness/readiness and background consumer lifecycle
 packages/
   config/                     Shared TypeScript, ESLint, and environment helpers
@@ -79,7 +79,7 @@ Every application and shared package has a local `.env` and a tracked `.env.exam
 | Location | Variables |
 | --- | --- |
 | Redirect / Code Generation Services | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL`, `MONGODB_URI`, `MONGODB_DB_NAME`, `MONGODB_MAX_POOL_SIZE`, `MONGODB_MIN_POOL_SIZE`, `MONGODB_SERVER_SELECTION_TIMEOUT_MS` |
-| Code Generation Service only | `COUNTER_BLOCK_SIZE`, `COUNTER_PREFETCH_THRESHOLD`, `SHORT_CODE_LENGTH`, `SHORT_CODE_PERMUTATION_KEY` |
+| Code Generation Service only | `COUNTER_BLOCK_SIZE`, `COUNTER_PREFETCH_THRESHOLD`, `SHORT_CODE_LENGTH`, `SHORT_CODE_PERMUTATION_KEY`, `SHORT_URL_BASE` |
 | Analytics Service | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL` |
 | Database package initialization | `NODE_ENV` and the five `MONGODB_*` variables above |
 | Client | `PORT`, `HOST`; `VITE_API_BASE_URL` is reserved for future API calls |
@@ -125,7 +125,7 @@ Formatting is managed through your own VS Code settings; the repository does not
 
 ## Distributed IDs and short codes
 
-Code Generation Service constructs one generator per application/process and exposes the internal `app.generateShortCode(): Promise<string>` function for future URL creation handlers. `services/counter.ts` reserves ranges using the existing connection and Counter model; `services/allocator.ts` owns local allocation; `services/permutation.ts` wraps FF1; `services/code.ts` composes them. A development-only endpoint supports manual testing; URL writes remain unimplemented. Construction and health checks perform no counter operations; missing counters are reported when allocation is first requested.
+Code Generation Service constructs one generator per application/process and exposes the internal `app.generateShortCode(): Promise<string>` function used by URL creation handlers. `services/counter.ts` reserves ranges using the existing connection and Counter model; `services/allocator.ts` owns local allocation; `services/permutation.ts` wraps FF1; `services/code.ts` composes them. A development-only endpoint also supports manual testing. Construction and health checks perform no counter operations; missing counters are reported when allocation is first requested.
 
 To test generation, set `NODE_ENV=development` in `apps/code-generation-service/.env`, configure MongoDB and the permutation key, run `pnpm db:init` against the same database if not already initialized, and start the service with `pnpm exec turbo run dev --filter=@repo/code-generation-service`. Then call:
 
@@ -157,10 +157,36 @@ The sole new dependency is pinned `@noble/ciphers@2.4.0`: ESM, TypeScript declar
 
 Six characters provide about 35.7 bits of address space: codes conceal neighboring IDs but are not authentication secrets, and valid links become easier to guess as the namespace fills. Tests include a NIST AES-256 vector, domain boundaries, inverse checks, and distinct outputs across 20,000 inputs; the uniqueness guarantee comes from the permutation, not that finite sample. Database tests exercise installed Mongoose/BSON casting with mocked I/O and simulated atomic reservations; they do not prove live replica failover or majority durability.
 
-Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this namespace. Changing the key or configuration changes the permutation and can collide with codes generated previously, even if counter IDs never repeat. Do not rotate keys by rolling out a new environment value. A future rotation requires an explicit namespace or collision/migration strategy. Existing links must continue to resolve from their persisted short-code mappings, without decrypting or recomputing them. URL persistence and rotation tooling remain future work.
+Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this namespace. Changing the key or configuration changes the permutation and can collide with codes generated previously, even if counter IDs never repeat. Do not rotate keys by rolling out a new environment value. A future rotation requires an explicit namespace or collision/migration strategy. Existing links must continue to resolve from their persisted short-code mappings, without decrypting or recomputing them. Redirect handling and rotation tooling remain future work.
+
+## URL creation API
+
+`POST /api/v1/urls` on Code Generation Service returns 201 with `id`, `shortCode`, `shortUrl`, `longUrl`, `createdAt`, `expiresAt` (null when omitted), and `isCustomAlias`. Configure MongoDB and the permutation key, run `pnpm db:init` against the intended database to create the unique index and initial counter, then start the service. Set `SHORT_URL_BASE` in `apps/code-generation-service/.env` to the public redirect base. It defaults to `http://localhost:3001`, accepts an HTTP(S) URL without credentials/query/fragment, and removes trailing slashes; a path prefix is supported. The tracked template keeps its value blank, so fill it or remove the line to use the default.
+
+```sh
+curl -X POST http://localhost:3002/api/v1/urls \
+  -H 'Content-Type: application/json' \
+  -d '{"longUrl":"https://example.com/products/123"}'
+
+curl -X POST http://localhost:3002/api/v1/urls \
+  -H 'Content-Type: application/json' \
+  -d '{"longUrl":"https://example.com/products/123","customAlias":"MyProduct","expiresAt":"2099-12-31T23:59:59.000Z"}'
+```
+
+`schemas/urls.ts` validates strict bodies: only `longUrl`, optional `customAlias`, and optional `expiresAt` are accepted. Destinations must be absolute HTTP(S) URLs of at most 2048 characters, without embedded credentials, raw whitespace, controls or backslashes. Accepted destination text is preserved, including query encoding and fragments. Destinations are stored without being fetched. No metadata or availability checks run.
+
+Aliases are case-sensitive, 4–32 ASCII letters/digits/hyphens/underscores, with a letter or digit at both ends. The centralized reserved list (`api`, `admin`, `login`, `logout`, `signup`, `register`, `dashboard`, `analytics`, `health`, `ready`, `metrics`, `favicon.ico`) is checked case-insensitively. Aliases bypass the counter entirely and share the unique short-code namespace with generated codes. Existing aliases remain unavailable even if expired or disabled. Future gateway routing must respect this policy.
+
+Expiration accepts valid ISO timestamps with `Z` or an explicit offset, strictly later than the current time, and is stored as a MongoDB Date. It is checked again immediately before insertion, including after waiting for code generation. Omitted expiration is not stored and returns null. Expiration is not a TTL deletion policy; expired mappings are retained. Redirect-time expiration enforcement is deferred.
+
+`services/urls.ts` inserts through the existing Mongoose URL model, setting active/custom flags and allowing Mongoose to supply timestamps and ObjectId. No fake user ID is assigned. The normal creation path performs one insert with no existence lookup. Actual MongoDB duplicate-key errors on the `shortCode` index produce 409 `ALIAS_ALREADY_EXISTS` for aliases; generated-code conflicts are logged and retried with fresh IDs, up to three total attempts. Other duplicate indexes are not treated as alias conflicts. Failed insert IDs are never returned to the allocator. Exhausted collisions and unexpected failures return sanitized 500 responses. Known disconnections or driver network/server-selection failures return 503; ambiguous generator failures remain 500 when availability cannot be established. Clients must not assume a timed-out insert did not commit; this phase does not provide request idempotency.
+
+Errors keep the existing `{ error: { code, message, requestId } }` format and `X-Request-ID`. Invalid bodies return 400 `VALIDATION_ERROR`. Private driver messages are not passed into API responses or URL-creation failure logs. `/health`, `/ready`, the development test endpoint, counter provisioning and graceful shutdown are preserved. The new endpoint persists mappings, but returned short URLs will resolve only after the redirect phase is implemented.
+
+Tests use Fastify injection, the real allocator/permutation with controlled reservations, mocked model inserts, real Mongoose document/casting tests with collection I/O mocked, and actual driver error types for classification. They include 1,000 concurrent URL creations without a live database. Live persistence and server-enforced uniqueness require a separately configured test database.
 
 ## Planned features and phases
 
-Future phases will integrate the internal generator with MongoDB-backed URL creation; aliases, expiration and deactivation; Redis-backed redirects; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
+Future phases will add URL management and deactivation; Redis-backed redirects; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.

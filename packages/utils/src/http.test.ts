@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { configureHttp, loggerOptions, httpOptions } from './http.js';
+import { configureHttp, loggerOptions, httpOptions, HttpError } from './http.js';
 import type { ErrorResponse } from '@repo/types';
 
 function buildApp() {
@@ -11,6 +11,23 @@ function buildApp() {
 }
 
 describe('shared HTTP conventions', () => {
+  it('returns explicit application errors while keeping untrusted dependency messages private', async () => {
+    const { app } = buildApp();
+    app.get('/alias', () => { throw new HttpError(409, 'ALIAS_ALREADY_EXISTS', 'This custom alias is already taken'); });
+    app.get('/offline', () => { throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable'); });
+    app.get('/untrusted', () => { throw Object.assign(new Error('private connection URI'), { statusCode: 503, code: 'PRIVATE' }); });
+    try {
+      const alias = await app.inject('/alias');
+      expect(alias.statusCode).toBe(409);
+      expect(alias.json()).toEqual({ error: { code: 'ALIAS_ALREADY_EXISTS', message: 'This custom alias is already taken', requestId: alias.headers['x-request-id'] } });
+      const offline = await app.inject('/offline');
+      expect(offline.statusCode).toBe(503);
+      expect(offline.json().error.code).toBe('SERVICE_UNAVAILABLE');
+      const untrusted = await app.inject('/untrusted');
+      expect(untrusted.statusCode).toBe(500);
+      expect(untrusted.body).not.toContain('private connection URI');
+    } finally { await app.close(); }
+  });
   it('generates unique request IDs rather than trusting client headers', async () => {
     const { app } = buildApp();
     try {

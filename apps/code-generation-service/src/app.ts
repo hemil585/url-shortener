@@ -1,13 +1,15 @@
 import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
 import { configureHttp, loggerOptions, httpOptions } from '@repo/utils/http';
-import { getCounterModel, mongodb } from '@repo/database';
+import { getCounterModel, getUrlModel, mongodb } from '@repo/database';
 import type { MongoDB } from '@repo/database';
 import type { Env } from './config/env.js';
 import { healthRoutes } from './routes/health.js';
 import { testRoutes } from './routes/test.js';
 import { createCodeGenerator } from './services/code.js';
 import { reserveRange } from './services/counter.js';
+import { createUrl } from './services/urls.js';
+import { urlRoutes } from './routes/urls.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -40,6 +42,15 @@ export function buildApp(
   });
   const isReady = () => httpReady() && database.isConnected();
   app.register(async (instance) => { healthRoutes(instance, isReady); });
+  app.register(async (instance) => {
+    urlRoutes(instance, input => createUrl(input, {
+      model: () => getUrlModel(database.getConnection()),
+      generateShortCode: () => app.generateShortCode(),
+      isConnected: () => database.isConnected(),
+      shortUrlBase: env.SHORT_URL_BASE,
+      warn: message => { app.log.warn(message); },
+    }));
+  });
   if (env.NODE_ENV === 'development') {
     app.register(async (instance) => { testRoutes(instance); });
   }

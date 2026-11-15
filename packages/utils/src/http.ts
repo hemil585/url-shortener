@@ -42,6 +42,13 @@ const clientErrors: Record<number, [string, string]> = {
   429: ['TOO_MANY_REQUESTS', 'Too many requests'],
 };
 
+// Only explicitly constructed application errors may supply public messages.
+export class HttpError extends Error {
+  constructor(readonly statusCode: 400 | 409 | 503, readonly code: string, message: string) {
+    super(message);
+  }
+}
+
 // Shared HTTP conventions, not a process or infrastructure lifecycle framework.
 export function configureHttp(app: FastifyInstance): () => boolean {
   let ready = false;
@@ -67,10 +74,14 @@ export function configureHttp(app: FastifyInstance): () => boolean {
     const status = validation ? 400 :
       error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : undefined;
     const isClientError = status !== undefined && Number.isInteger(status) && status >= 400 && status < 500;
-    const statusCode = isClientError ? status : 500;
+    const statusCode = error instanceof HttpError ? error.statusCode : isClientError ? status : 500;
     let code: string;
     let message: string;
-    if (validation) {
+    if (error instanceof HttpError) {
+      code = error.code;
+      message = error.message;
+      if (statusCode === 503) request.log.warn({ code }, message);
+    } else if (validation) {
       code = 'VALIDATION_ERROR';
       message = 'Request validation failed';
     } else if (isClientError) {

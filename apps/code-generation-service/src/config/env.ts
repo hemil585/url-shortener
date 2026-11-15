@@ -12,6 +12,17 @@ export const envSchema = z.object({
   COUNTER_PREFETCH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.1),
   SHORT_CODE_LENGTH: z.coerce.number().pipe(z.literal(SHORT_CODE_LENGTH)).default(SHORT_CODE_LENGTH),
   SHORT_CODE_PERMUTATION_KEY: permutationKeySchema,
+  SHORT_URL_BASE: z.string().min(1).refine(value => {
+    if (/[\s\\]/u.test(value) || !/^https?:\/\/[^/]/i.test(value) ||
+        Array.from(value).some(character => character.charCodeAt(0) < 32 || (character.charCodeAt(0) >= 127 && character.charCodeAt(0) <= 159))) return false;
+    try {
+      const url = new URL(value);
+      return !!url.hostname && !url.username && !url.password && !value.includes('@') &&
+        !value.includes('?') && !value.includes('#');
+    } catch { return false; }
+  }, 'Short URL base must be an HTTP(S) URL without credentials, query or fragment')
+    .transform(value => value.replace(/\/+$/, ''))
+    .default('http://localhost:3001'),
 }).refine(validMongoDBPool, {
   path: ['MONGODB_MIN_POOL_SIZE'], message: 'Minimum pool size must not exceed maximum',
 });
