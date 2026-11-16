@@ -227,7 +227,7 @@ Concurrent lookups for the same code share one in-flight promise in each process
 
 `invalidateUrl(shortCode)` issues idempotent DEL for exactly the corresponding key; no broad flush or key scanning is used. Future URL changes must invalidate their entries. Best-effort invalidation and bounded TTL provide eventual consistency: a concurrent read can repopulate stale data after deletion, so DEL alone does not guarantee immediate revocation. Creation remains MongoDB-only; cache warming is intentionally omitted.
 
-For local Redis with the planned LFU policy:
+For Redis running directly on your host with LFU:
 
 ```sh
 redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy allkeys-lfu --save "" --appendonly no
@@ -237,11 +237,11 @@ redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy a
 
 ## NGINX gateway and container networking
 
-`compose.yaml` runs the three backend apps plus official `nginx:1.30.6-alpine`. Only gateway port 8080 is published; app ports 3001/3002/3003 stay on an unpublished Docker bridge. Outbound access is enabled for Atlas/external Redis. This is not a Docker `internal: true` network, which would block required external connectivity. There are no fixed container names, database containers, Kafka, ClickHouse or frontend containers in this setup. React/Vite remains in `apps/client` on port 3000.
+`compose.yaml` runs the three backend apps, official `nginx:1.30.6-alpine`, and private `redis:8.4.8-alpine`. Only gateway port 8080 is published; app ports 3001/3002/3003 stay on an unpublished Docker bridge. Outbound access is enabled for Atlas/external Redis. This is not a Docker `internal: true` network, which would block required external connectivity. There are no fixed container names, MongoDB containers, Kafka, ClickHouse or frontend containers in this setup. React/Vite remains in `apps/client` on port 3000.
 
 `infra/Dockerfile` builds a selected app through Turborepo, uses pnpm deploy with production dependencies, and runs compiled output as the Node image's non-root user. Backend package `files: ["dist"]` ensures compiled output survives deployment packaging. `.dockerignore` excludes real environment files, credentials, dependencies and host build artifacts. Runtime configuration is injected from each service's ignored local `.env` through Compose `env_file`. Compose forces production mode, 0.0.0.0 and fixed internal ports, and sets creation's `SHORT_URL_BASE=http://localhost:8080`. No root `.env` is needed.
 
-Before starting, configure Atlas/the intended MongoDB URI and database in both database-backed service files and `packages/database/.env`, and use the same permutation key for all Code Generation replicas. `localhost` in a container means that container: use a reachable external MongoDB/Redis hostname. Redis remains optional; its default localhost target will be unavailable unless replaced with a reachable Redis URL. Do not expose stateful service ports to solve container connectivity. Run explicit database initialization against the same target before persistence.
+Before starting, configure Atlas/the intended MongoDB URI and database in both database-backed service files and `packages/database/.env`, and use the same permutation key for all Code Generation replicas. `localhost` in a container means that container: use a reachable external MongoDB hostname. Compose overrides Redirect Service’s REDIS_URL with `redis://redis:6379`, using Docker service DNS. Host development still uses `redis://localhost:6379` from the service-local environment. Do not expose stateful service ports to solve container connectivity. Run explicit database initialization against the same target before persistence.
 
 ```sh
 pnpm db:init
@@ -291,3 +291,5 @@ NGINX dynamic resolution behavior is documented in the [upstream module](https:/
 Future phases will add URL management and deactivation; Kafka events and ClickHouse analytics; authentication and a dashboard; and CI and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.
+
+Redis container configuration lives in `infra/redis/redis.conf`: `maxmemory 128mb`, `maxmemory-policy allkeys-lfu`, and persistence disabled for this disposable cache. Port 6379 is not published and authentication is disabled only within the private Compose network; do not expose this configuration publicly. The 128 MB setting limits Redis cache memory, not total container RSS. `docker compose up -d redis redirect-service` starts Redis and recreates Redirect Service with its container address; application availability still falls back to MongoDB if Redis fails. Confirm with `docker compose exec redis redis-cli CONFIG GET maxmemory maxmemory-policy` and `docker compose logs --tail=30 redirect-service`. Restart Redirect Service after a prolonged Redis outage if its bounded reconnect attempts have been exhausted.

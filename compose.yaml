@@ -13,6 +13,18 @@ services:
       retries: 3
     # No backend depends_on: gateway liveness is independent of backend readiness.
 
+  redis:
+    image: redis:8.4.8-alpine
+    command: [redis-server, /usr/local/etc/redis/redis.conf]
+    volumes:
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks: [backend]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+
   redirect-service:
     build:
       context: .
@@ -23,6 +35,10 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3001"
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_started
     networks: [backend]
     init: true
     stop_grace_period: 15s
