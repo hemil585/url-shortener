@@ -3,7 +3,7 @@ import * as databasePackage from '@repo/database';
 import { buildApp } from '../app.js';
 import { parseEnv } from '../config/env.js';
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const aliasConflict = new Error('private duplicate-key details');
 const otherDuplicate = new Error('private duplicate _id');
@@ -51,9 +51,9 @@ describe('POST /api/v1/urls', () => {
       expect(response.statusCode).toBe(201);
       const body = response.json();
       expect(body).toEqual({ id: '1', shortCode: expect.stringMatching(/^[0-9a-zA-Z]{6}$/), shortUrl: `https://sho.rt/${body.shortCode}`,
-        longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: null, isCustomAlias: false });
+        longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: expect.any(String), isCustomAlias: false });
       expect(Number.isFinite(Date.parse(body.createdAt))).toBe(true);
-      expect(insert).toHaveBeenCalledExactlyOnceWith({ shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false });
+      expect(insert).toHaveBeenCalledExactlyOnceWith({ shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false, createdAt: expect.any(Date), expiresAt: expect.any(Date) });
       expect(generate).toHaveBeenCalledTimes(1);
       expect(reserve).toHaveBeenCalledTimes(1);
       expect(response.headers['x-request-id']).toBeTruthy();
@@ -72,14 +72,14 @@ describe('POST /api/v1/urls', () => {
     } finally { await app.close(); }
   });
 
-  it('stores case-sensitive custom aliases and timezone-aware expiration without allocating IDs', async () => {
+  it('stores case-sensitive custom aliases with the same fixed annual expiration without allocating IDs', async () => {
     const { app, post, stored, generate, reserve } = setup();
     try {
       for (const customAlias of ['MyLink', 'mylink']) {
-        const response = await post({ longUrl: 'https://example.com', customAlias, expiresAt: '2099-12-31T23:59:59+05:30' });
+        const response = await post({ longUrl: 'https://example.com', customAlias });
         expect(response.statusCode).toBe(201);
-        expect(response.json()).toMatchObject({ shortCode: customAlias, shortUrl: `https://sho.rt/${customAlias}`, isCustomAlias: true, expiresAt: '2099-12-31T18:29:59.000Z' });
-        expect(stored.get(customAlias)?.expiresAt).toEqual(new Date('2099-12-31T18:29:59Z'));
+        expect(response.json()).toMatchObject({ shortCode: customAlias, shortUrl: `https://sho.rt/${customAlias}`, isCustomAlias: true, expiresAt: expect.any(String) });
+        expect(stored.get(customAlias)?.expiresAt).toBeInstanceOf(Date);
       }
       expect(generate).not.toHaveBeenCalled();
       expect(reserve).not.toHaveBeenCalled();
@@ -94,6 +94,7 @@ describe('POST /api/v1/urls', () => {
       expect(response.statusCode).toBe(409);
       expect(response.json()).toEqual({ error: { code: 'ALIAS_ALREADY_EXISTS', message: 'This custom alias is already taken', requestId: response.headers['x-request-id'] } });
       expect(stored.get('oldlink')?.isActive).toBe(false);
+      expect(stored.get('oldlink')?.expiresAt).toEqual(new Date('2000-01-01'));
       expect(generate).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
@@ -130,7 +131,7 @@ describe('POST /api/v1/urls', () => {
     try {
       for (const payload of [{}, { longUrl: 'javascript:alert(1)' }, { longUrl: 'https://user:secret@example.com' },
         { longUrl: 'https://example.com', customAlias: 'ADMIN' }, { longUrl: 'https://example.com', userId: 'fake-user' },
-        { longUrl: 'https://example.com', expiresAt: '2000-01-01T00:00:00Z' }, { longUrl: 'https://example.com', unknown: true }]) {
+        { longUrl: 'https://example.com', expiresAt: '2000-01-01T00:00:00Z' }, { longUrl: 'https://example.com', expiresAt: '2099-01-01T00:00:00Z' }, { longUrl: 'https://example.com', unknown: true }]) {
         const response = await post(payload);
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({ error: { code: 'VALIDATION_ERROR', message: 'Request validation failed', requestId: response.headers['x-request-id'] } });
@@ -195,16 +196,16 @@ describe('POST /api/v1/urls', () => {
     } finally { await app.close(); }
   });
 
-  it('rechecks expiration after waiting for code generation and before inserting', async () => {
-    const { app, post, generate, insert } = setup();
-    const initial = new Date('2030-01-01T00:00:00Z').getTime();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(initial);
-    generate.mockImplementationOnce(async () => { clock.mockReturnValue(initial + 1000); return 'Ab123Z'; });
+  it.each(['2030-11-17T12:30:01.123Z', '2028-02-29T12:30:01.123Z'])('assigns a UTC calendar year for codes and aliases at %s', async timestamp => {
+    vi.useFakeTimers({ toFake: ['Date'] });vi.setSystemTime(new Date(timestamp));
+    const { app, post, stored } = setup();
+    const expected = timestamp.startsWith('2028') ? '2029-02-28T12:30:01.123Z' : '2031-11-17T12:30:01.123Z';
     try {
-      const response = await post({ longUrl: 'https://example.com', expiresAt: '2030-01-01T00:00:01Z' });
-      expect(response.statusCode).toBe(400);
-      expect(response.json().error.code).toBe('VALIDATION_ERROR');
-      expect(insert).not.toHaveBeenCalled();
+      for (const input of [{ longUrl: 'https://example.com' }, { longUrl: 'https://example.com', customAlias: 'annualAlias' }]) {
+        const response = await post(input);expect(response.statusCode).toBe(201);
+        expect(response.json().createdAt).toBe(timestamp);expect(response.json().expiresAt).toBe(expected);
+        expect(stored.get(response.json().shortCode)?.expiresAt).toEqual(new Date(expected));
+      }
     } finally { await app.close(); }
   });
 });

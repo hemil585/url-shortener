@@ -13,7 +13,7 @@ describe('URL creation validation', () => {
     for (const customAlias of ['Ab12', 'A_b-c', 'a'.repeat(32)]) {
       expect(createUrlSchema.parse({ ...valid, customAlias }).customAlias).toBe(customAlias);
     }
-    expect(createUrlSchema.parse(valid).expiresAt).toBeUndefined();
+    expect(createUrlSchema.parse(valid)).not.toHaveProperty('expiresAt');
   });
 
   it('rejects malformed destinations, credentials, controls and unsupported protocols', () => {
@@ -35,13 +35,8 @@ describe('URL creation validation', () => {
     }
   });
 
-  it('requires a valid future date with an explicit timezone', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
-    for (const expiresAt of ['2030-01-01T00:00:01Z', '2030-01-01T06:00:00+05:30']) {
-      expect(createUrlSchema.parse({ ...valid, expiresAt }).expiresAt).toBeInstanceOf(Date);
-    }
-    for (const expiresAt of ['invalid', '', '2029-12-31T23:59:59Z', '2030-01-01T00:00:00Z', '2031-01-01', '2031-01-01T00:00:00', '2031-02-30T00:00:00Z', null, 123]) {
+  it('rejects all client-provided expiration values', () => {
+    for (const expiresAt of ['2099-01-01T00:00:00Z', 'invalid', '', null, 123]) {
       expect(createUrlSchema.safeParse({ ...valid, expiresAt }).success).toBe(false);
     }
   });

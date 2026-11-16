@@ -4,6 +4,14 @@ import type { CreateUrlResponse } from '@repo/types';
 import { HttpError } from '@repo/utils/http';
 import type { CreateUrlInput } from '../schemas/urls.js';
 
+// Clamp leap-day anniversaries to February 28, preserving UTC time of day.
+export function oneYearAfter(createdAt: Date): Date {
+  const result = new Date(createdAt);
+  result.setUTCFullYear(result.getUTCFullYear() + 1);
+  if (result.getUTCMonth() !== createdAt.getUTCMonth()) result.setUTCDate(0);
+  return result;
+}
+
 export async function createUrl(
   input: CreateUrlInput,
   dependencies: {
@@ -17,9 +25,6 @@ export async function createUrl(
   const { model, generateShortCode, isConnected, shortUrlBase, warn } = dependencies;
   const unavailable = () => new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable');
   if (!isConnected()) throw unavailable();
-  if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Expiration must be in the future');
-  }
   const isCustomAlias = input.customAlias !== undefined;
   for (let attempt = 0; attempt < (isCustomAlias ? 1 : 3); attempt++) {
     let shortCode: string;
@@ -30,13 +35,11 @@ export async function createUrl(
       // Raw generator/dependency exceptions must never contain connection details in logs.
       throw new Error('Short code generation failed');
     }
-    if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
-      throw new HttpError(400, 'VALIDATION_ERROR', 'Expiration must be in the future');
-    }
     try {
+      const createdAt = new Date();
       const document = await model().create({
         shortCode, longUrl: input.longUrl, isActive: true, isCustomAlias,
-        ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+        createdAt, expiresAt: oneYearAfter(createdAt),
       });
       return {
         id: document._id.toString(), shortCode: document.shortCode,

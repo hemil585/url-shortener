@@ -1,0 +1,71 @@
+export interface Link {
+  id: string; shortCode: string; shortUrl: string; longUrl: string;
+  createdAt: string; expiresAt: string | null; isCustomAlias: boolean;
+}
+export type Range = '24h' | '7d' | '30d' | '90d' | 'all';
+export interface Overview { totalClicks: number; uniqueVisitors: number; unidentifiedClicks: number; qrScans: number; qrPercentage: number; lastClick: string | null }
+export interface Series { interval: string; data: { timestamp: string; clicks: number }[] }
+export interface Breakdown { data: { clicks: number; percentage: number; country?: string; referrer?: string; device?: string; browser?: string; operatingSystem?: string; source?: string }[] }
+const base = (import.meta.env.VITE_API_BASE_URL?.trim() || 'http://localhost:8080').replace(/\/$/, '');
+export function safeUrl(value: string): boolean {
+  try { const url = new URL(value); return /^https?:\/\//i.test(value) && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !/[\s\\]/.test(value) && !!value.slice(value.indexOf('://') + 3).split(/[/?#]/, 1)[0] && ![...value].some(char => char.charCodeAt(0) < 32 || (char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159)); } catch { return false; }
+}
+export function validateDestination(value: string): string {
+  const url = value.trim();
+  if (!url) return 'Enter a destination URL.';
+  if (url.length > 2048) return 'Use a URL with 2,048 characters or fewer.';
+  return safeUrl(url) ? '' : 'Enter a valid http:// or https:// URL without spaces or credentials.';
+}
+export function validateAlias(value: string): string {
+  const alias = value.trim();
+  if (!alias) return '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,30}[A-Za-z0-9]$/.test(alias)) return 'Use 4–32 letters, numbers, hyphens or underscores; start and end with a letter or number.';
+  return ['api', 'admin', 'login', 'logout', 'signup', 'register', 'dashboard', 'analytics', 'health', 'ready', 'metrics', 'favicon.ico'].includes(alias.toLowerCase()) ? 'This alias is reserved. Choose another.' : '';
+}
+export class ApiError extends Error {
+  constructor(message: string, public readonly code?: string) { super(message); this.name = 'ApiError'; }
+}
+export function isLink(value: unknown): value is Link {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<Link>;
+  return typeof row.id === 'string' && typeof row.shortCode === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{2,30}[A-Za-z0-9]$/.test(row.shortCode) && typeof row.shortUrl === 'string' && safeUrl(row.shortUrl) && typeof row.longUrl === 'string' && safeUrl(row.longUrl) && typeof row.createdAt === 'string' && Number.isFinite(Date.parse(row.createdAt)) && (row.expiresAt === null || typeof row.expiresAt === 'string' && Number.isFinite(Date.parse(row.expiresAt))) && typeof row.isCustomAlias === 'boolean';
+}
+async function checked(response: Response): Promise<Response> {
+  if (!response.ok) {
+    const error = await response.json().catch(() => null) as { error?: { message?: string; requestId?: string; code?: string } } | null;
+    throw new ApiError(error?.error?.message ? `${error.error.message}${error.error.requestId ? ` (request ${error.error.requestId})` : ''}` : `Request failed (${response.status}). Try again.`, error?.error?.code);
+  }
+  return response;
+}
+export async function createLink(input: { longUrl: string; customAlias?: string }): Promise<Link> {
+  const response = await checked(await fetch(`${base}/api/v1/urls`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15000) }));
+  const value: unknown = await response.json(); if (!isLink(value)) throw new Error('The server returned an invalid link.'); return value;
+}
+export async function metric<T>(code: string, kind: string, range: Range, signal: AbortSignal): Promise<T> {
+  return (await checked(await fetch(`${base}/api/v1/analytics/${encodeURIComponent(code)}/${kind}?range=${range}`, { signal }))).json() as Promise<T>;
+}
+export async function exportData(code: string, range: Range, format: 'csv' | 'json'): Promise<void> {
+  const response = await checked(await fetch(`${base}/api/v1/analytics/${encodeURIComponent(code)}/export?range=${range}&format=${format}`, { signal: AbortSignal.timeout(15000) }));
+  const url = URL.createObjectURL(await response.blob()); const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = `analytics-${code}-${range}.${format}`; document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export const storageKey = 'shortlist.links.v1';
+export function restoreLinks(): Link[] {
+  try { const value: unknown = JSON.parse(localStorage.getItem(storageKey) || '[]'); return Array.isArray(value) ? [...new Map(value.filter(isLink).map(link => [link.shortCode, link])).values()].slice(0, 100) : []; } catch { return []; }
+}
+export function relative(value: string, now = Date.now()): string {
+  const minutes = Math.round((Date.parse(value) - now) / 60000);
+  if (Math.abs(minutes) < 1) return 'just now';
+  const unit = Math.abs(minutes) < 60 ? 'minute' : Math.abs(minutes) < 1440 ? 'hour' : 'day';
+  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(minutes / (unit === 'minute' ? 1 : unit === 'hour' ? 60 : 1440)), unit);
+}
+
+export async function shareShortUrl(url: string): Promise<string | null> {
+  try {
+    if (navigator.share) { await navigator.share({ title: 'Short link', url }); return 'Link shared.'; }
+    await navigator.clipboard.writeText(url); return 'Short link copied to clipboard.';
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') return null;
+    return 'Sharing failed. Select and copy the short URL instead.';
+  }
+}

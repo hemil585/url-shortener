@@ -24,10 +24,6 @@ export const createUrlSchema = z.strictObject({
     .regex(/^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])$/)
     .refine(value => !RESERVED_ALIASES.has(value.toLowerCase()), 'Alias is reserved')
     .optional(),
-  expiresAt: z.iso.datetime({ offset: true })
-    .transform(value => new Date(value))
-    .refine(value => Number.isFinite(value.getTime()) && value.getTime() > Date.now(), 'Expiration must be in the future')
-    .optional(),
 });
 
 export type CreateUrlInput = z.output<typeof createUrlSchema>;

@@ -19,7 +19,12 @@ export default defineConfig(({ mode }) => {
     root: clientRoot,
     envDir: clientRoot,
     plugins: [react(), tailwindcss()],
-    server: { host, port, strictPort: true },
+    server: {
+      host: true,
+      port,
+      strictPort: true,
+      allowedHosts: ['gig-pray-began-temple.trycloudflare.com'], // Specific allowed origins
+    },
     preview: { host, port, strictPort: true },
   };
 });

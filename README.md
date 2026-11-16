@@ -2,7 +2,7 @@
 
 An incremental TypeScript URL shortener project for demonstrating service isolation, distributed ID allocation, caching, asynchronous event processing, and containerized deployment.
 
-The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. HTTP redirects with Redis fallback are implemented; Kafka-to-ClickHouse ingestion and enrichment are implemented; analytics query endpoints and exports are implemented; authentication and dashboards remain future phases.
+The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and fixed annual expiration. HTTP redirects with Redis fallback are implemented; Kafka-to-ClickHouse ingestion and enrichment are implemented; analytics query endpoints and exports are implemented; authentication and dashboards remain future phases.
 
 ## Stack
 
@@ -82,7 +82,7 @@ Every application and shared package has a local `.env` and a tracked `.env.exam
 | Code Generation Service only | `COUNTER_BLOCK_SIZE`, `COUNTER_PREFETCH_THRESHOLD`, `SHORT_CODE_LENGTH`, `SHORT_CODE_PERMUTATION_KEY`, `SHORT_URL_BASE` |
 | Analytics Service | `NODE_ENV`, `PORT`, `HOST`, `LOG_LEVEL` |
 | Database package initialization | `NODE_ENV` and the five `MONGODB_*` variables above |
-| Client | `PORT`, `HOST`; `VITE_API_BASE_URL` is reserved for future API calls |
+| Client | `PORT`, `HOST`; `VITE_API_BASE_URL` sets the public gateway URL (default `http://localhost:8080`) |
 | Redirect Service Redis cache | `REDIS_URL`, `REDIS_CONNECT_TIMEOUT_MS`, `REDIS_COMMAND_TIMEOUT_MS`, `URL_CACHE_TTL_SECONDS` |
 | Redirect Kafka publisher | `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_BATCH_SIZE`, `KAFKA_FLUSH_INTERVAL_MS`, `KAFKA_MAX_BUFFERED_EVENTS` |
 | Analytics Kafka consumer | `KAFKA_BROKERS`, `KAFKA_CLIENT_ID`, `KAFKA_CONSUMER_GROUP` |
@@ -162,7 +162,7 @@ Treat the key, alphabet, length, FF1 algorithm and tweak as immutable for this n
 
 ## URL creation API
 
-`POST /api/v1/urls` on Code Generation Service returns 201 with `id`, `shortCode`, `shortUrl`, `longUrl`, `createdAt`, `expiresAt` (null when omitted), and `isCustomAlias`. Configure MongoDB and the permutation key, run `pnpm db:init` against the intended database to create the unique index and initial counter, then start the service. Set `SHORT_URL_BASE` in `apps/code-generation-service/.env` to the public redirect base. It defaults to `http://localhost:3001`, accepts an HTTP(S) URL without credentials/query/fragment, and removes trailing slashes; a path prefix is supported. The tracked template keeps its value blank, so fill it or remove the line to use the default.
+`POST /api/v1/urls` on Code Generation Service returns 201 with `id`, `shortCode`, `shortUrl`, `longUrl`, `createdAt`, server-assigned `expiresAt`, and `isCustomAlias`. Configure MongoDB and the permutation key, run `pnpm db:init` against the intended database to create the unique index and initial counter, then start the service. Set `SHORT_URL_BASE` in `apps/code-generation-service/.env` to the public redirect base. It defaults to `http://localhost:3001`, accepts an HTTP(S) URL without credentials/query/fragment, and removes trailing slashes; a path prefix is supported. The tracked template keeps its value blank, so fill it or remove the line to use the default.
 
 ```sh
 curl -X POST http://localhost:3002/api/v1/urls \
@@ -171,14 +171,14 @@ curl -X POST http://localhost:3002/api/v1/urls \
 
 curl -X POST http://localhost:3002/api/v1/urls \
   -H 'Content-Type: application/json' \
-  -d '{"longUrl":"https://example.com/products/123","customAlias":"MyProduct","expiresAt":"2099-12-31T23:59:59.000Z"}'
+  -d '{"longUrl":"https://example.com/products/123","customAlias":"MyProduct"}'
 ```
 
-`schemas/urls.ts` validates strict bodies: only `longUrl`, optional `customAlias`, and optional `expiresAt` are accepted. Destinations must be absolute HTTP(S) URLs of at most 2048 characters, without embedded credentials, raw whitespace, controls or backslashes. Accepted destination text is preserved, including query encoding and fragments. Destinations are stored without being fetched. No metadata or availability checks run.
+`schemas/urls.ts` validates strict bodies: only `longUrl` and optional `customAlias` are accepted; client-supplied `expiresAt` is rejected with 400. Destinations must be absolute HTTP(S) URLs of at most 2048 characters, without embedded credentials, raw whitespace, controls or backslashes. Accepted destination text is preserved, including query encoding and fragments. Destinations are stored without being fetched. No metadata or availability checks run.
 
 Aliases are case-sensitive, 4–32 ASCII letters/digits/hyphens/underscores, with a letter or digit at both ends. The centralized reserved list (`api`, `admin`, `login`, `logout`, `signup`, `register`, `dashboard`, `analytics`, `health`, `ready`, `metrics`, `favicon.ico`) is checked case-insensitively. Aliases bypass the counter entirely and share the unique short-code namespace with generated codes. Existing aliases remain unavailable even if expired or disabled. Future gateway routing must respect this policy.
 
-Expiration accepts valid ISO timestamps with `Z` or an explicit offset, strictly later than the current time, and is stored as a MongoDB Date. It is checked again immediately before insertion, including after waiting for code generation. Omitted expiration is not stored and returns null. Expiration is not a TTL deletion policy; expired mappings are retained. Redirect-time expiration enforcement is deferred.
+Every new generated code and custom alias expires one calendar year after its server-side creation time in UTC. February 29 is clamped to February 28 of the following year, preserving the UTC time of day. The service persists both timestamps together and returns expiresAt. Existing records are never rewritten. Redirect Service continues enforcing stored expiration; no TTL deletion index or expiration worker is added.
 
 `services/urls.ts` inserts through the existing Mongoose URL model, setting active/custom flags and allowing Mongoose to supply timestamps and ObjectId. No fake user ID is assigned. The normal creation path performs one insert with no existence lookup. Actual MongoDB duplicate-key errors on the `shortCode` index produce 409 `ALIAS_ALREADY_EXISTS` for aliases; generated-code conflicts are logged and retried with fresh IDs, up to three total attempts. Other duplicate indexes are not treated as alias conflicts. Failed insert IDs are never returned to the allocator. Exhausted collisions and unexpected failures return sanitized 500 responses. Known disconnections or driver network/server-selection failures return 503; ambiguous generator failures remain 500 when availability cannot be established. Clients must not assume a timed-out insert did not commit; this phase does not provide request idempotency.
 
@@ -397,3 +397,11 @@ Queries share global eventId deduplication via argMax before code/time filtering
 Exports accept `format=csv|json` (default csv), return logical deduplicated events and omit event/visitor identifiers. CSV quotes fields and neutralizes spreadsheet formulas. `ANALYTICS_EXPORT_MAX_ROWS` defaults to 10000, accepts 1–10000, and is listed without a value in Analytics Service's `.env.example`. Oversized exports return 400 `EXPORT_LIMIT_EXCEEDED` before sending partial data; buffered responses remain bounded. Shared database reads allow one simultaneous API query per process, leaving a pooled connection available for ingestion, and enforce five-second execution, one thread, 128 MiB and 10001 result-row limits. Saturation, dependency errors and malformed/unsafe numeric results return sanitized 503 errors with the existing request ID. Counts above JavaScript's safe integer range fail explicitly rather than lose precision. No read cache is introduced. Responses use no-store and export download headers.
 
 For example: `curl 'http://localhost:8080/api/v1/analytics/Ab123Z/overview?range=7d'` or `curl -OJ 'http://localhost:8080/api/v1/analytics/Ab123Z/export?range=30d&format=csv'`. Existing Kafka ingestion, liveness/readiness and graceful shutdown continue in the same process. Country and UA/visitor coverage retain the limitations described above. NGINX routing and rate limits are unchanged.
+
+## Client dashboard
+
+`apps/client` runs React/Vite/Tailwind: `pnpm --filter @repo/client dev` serves port 3000. Start the existing gateway/backend stack first. Set public `VITE_API_BASE_URL` in `apps/client/.env` to your gateway origin; it defaults to `http://localhost:8080`. Restart Vite after changing it. Deployment must allow the client origin in the gateway's existing CORS configuration. No secrets belong in Vite variables.
+
+The Shortlist dashboard creates URLs with optional aliases and server-assigned annual expiration, shows created links, copies/opens URLs, generates QR codes with `src=qr`, downloads QR SVGs, and opens an analytics drawer. The drawer reads overview, UTC time series, country/referrer/device/source/browser/OS breakdowns and CSV/JSON exports from the existing API. Requests are sequential to respect query capacity; range changes cancel obsolete requests. Loading, zero-click, error and retry states are explicit. Analytics remain unauthenticated development endpoints, and known visitor identifiers do not imply exact people counts.
+
+Guest history uses `shortlist.links.v1` in localStorage, validates restored entries, deduplicates by short code and retains up to 100 links. It belongs to this browser, is not a server ownership list, and may be lost when site data is cleared. Removing an entry only removes local history. No server-side edit/delete or fake login is offered. Active links show no remaining validity or expiration duration. Expired links may show Expired, evaluated on initial render or when the window regains focus, without a timer or countdown. QR links retain their destination behavior; SVG download is client-side with no external QR service. Website favicons load lazily from the destination origin’s /favicon.ico with no referrer; failed loads use a generic icon. Actions use lucide-react, and Share uses the Web Share API with a clipboard fallback. UI charts use Recharts and QR generation uses qrcode.react.
