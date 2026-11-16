@@ -8,7 +8,7 @@ import { healthRoutes } from './routes/health.js';
 import { testRoutes } from './routes/test.js';
 import { createCodeGenerator } from './services/code.js';
 import { reserveRange } from './services/counter.js';
-import { createUrl } from './services/urls.js';
+import { createUrl, aliasExists } from './services/urls.js';
 import { urlRoutes } from './routes/urls.js';
 
 declare module 'fastify' {
@@ -49,7 +49,7 @@ export function buildApp(
       isConnected: () => database.isConnected(),
       shortUrlBase: env.SHORT_URL_BASE,
       warn: message => { app.log.warn(message); },
-    }));
+    }), alias => aliasExists(alias, () => getUrlModel(database.getConnection()), () => database.isConnected()));
   });
   if (env.NODE_ENV === 'development') {
     app.register(async (instance) => { testRoutes(instance); });

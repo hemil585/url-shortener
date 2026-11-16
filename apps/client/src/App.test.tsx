@@ -12,6 +12,7 @@ import {
   validateAlias,
   createLink,
   ApiError,
+  watchAlias,
 } from "./api";
 const link = {
   id: "1",
@@ -160,5 +161,31 @@ describe('analytics first open', () => {
     expect(html.match(/<dialog\b/g)).toHaveLength(1);
     expect(html).toContain('Loading analytics');
     expect(html.match(/id="dialog-title"/g)).toHaveLength(1);
+  });
+});
+
+describe('alias availability debounce', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it('waits 450ms and never queries empty or invalid aliases', async () => {
+    vi.useFakeTimers();const query = vi.fn(async (alias: string) => ({ alias, available: true }));const update = vi.fn();
+    watchAlias('', update, query)();watchAlias('ADMIN', update, query)();
+    const cancel = watchAlias('MyAlias', update, query);expect(update).toHaveBeenLastCalledWith('checking');
+    await vi.advanceTimersByTimeAsync(449);expect(query).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);expect(query).toHaveBeenCalledTimes(1);expect(update).toHaveBeenLastCalledWith('available');cancel();
+  });
+  it('cancels debounce and in-flight requests and ignores stale responses', async () => {
+    vi.useFakeTimers();let resolve!: (value: { alias: string; available: boolean }) => void;
+    const query = vi.fn<(alias: string, signal: AbortSignal) => Promise<{ alias: string; available: boolean }>>(() => new Promise(done => { resolve = done; }));const update = vi.fn();
+    const cancelEarly = watchAlias('FirstAlias', update, query);cancelEarly();await vi.advanceTimersByTimeAsync(500);expect(query).not.toHaveBeenCalled();
+    const cancel = watchAlias('SecondAlias', update, query);await vi.advanceTimersByTimeAsync(450);const signal = query.mock.calls[0]?.[1];cancel();expect(signal?.aborted).toBe(true);
+    resolve({ alias: 'SecondAlias', available: false });await Promise.resolve();expect(update).not.toHaveBeenCalledWith('taken');
+  });
+  it('reports taken names and neutral request failures', async () => {
+    vi.useFakeTimers();const update = vi.fn();const taken = watchAlias('TakenAlias', update, async alias => ({ alias, available: false }));await vi.advanceTimersByTimeAsync(450);expect(update).toHaveBeenLastCalledWith('taken');taken();
+    const failed = watchAlias('OtherAlias', update, async () => { throw new Error('Offline'); });await vi.advanceTimersByTimeAsync(450);expect(update).toHaveBeenLastCalledWith('error');failed();
+  });
+  it('creates generated links without an availability request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(link), { status: 201 }));vi.stubGlobal('fetch', fetch);
+    await createLink({ longUrl: link.longUrl });expect(fetch).toHaveBeenCalledTimes(1);expect(fetch.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/urls$/);expect(fetch.mock.calls[0]?.[1]?.method).toBe('POST');
   });
 });

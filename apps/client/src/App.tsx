@@ -10,8 +10,9 @@ import {
   ApiError,
   shareShortUrl,
   storageKey,
+  watchAlias,
 } from "./api";
-import type { Link } from "./api";
+import type { Link, AliasStatus } from "./api";
 const Analytics = lazy(() => import("./components/Analytics"));
 import Dialog from "./components/Dialog";
 import Favicon from "./components/Favicon";
@@ -24,12 +25,18 @@ import {
   Share2,
   Trash2,
   Download,
+  LoaderCircle,
+  CircleAlert,
+  CircleCheck,
 } from "lucide-react";
 
 export default function App() {
   const [links, setLinks] = useState(restoreLinks);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState({ longUrl: "", alias: "" });
+  const [aliasStatus, setAliasStatus] = useState<AliasStatus>('idle');
+  const cancelAliasCheck = useRef<() => void>(() => {});
+  useEffect(() => () => cancelAliasCheck.current(), []);
   const touched = useRef({ longUrl: false, alias: false });
   const urlInput = useRef<HTMLInputElement>(null);
   const aliasInput = useRef<HTMLInputElement>(null);
@@ -85,7 +92,7 @@ export default function App() {
     setError("");
     const errors = {
       longUrl: validateDestination(longUrl),
-      alias: validateAlias(customAlias),
+      alias: validateAlias(customAlias) || (aliasStatus === 'taken' ? 'This alias is taken. Try another.' : ''),
     };
     touched.current = { longUrl: true, alias: true };
     focusField.current = errors.longUrl
@@ -95,6 +102,7 @@ export default function App() {
         : null;
     setFieldErrors(errors);
     if (errors.longUrl || errors.alias) return;
+    cancelAliasCheck.current();setAliasStatus('idle');
     submitting.current = true;
     setPending(true);
     try {
@@ -108,7 +116,7 @@ export default function App() {
           ...links.filter((row) => row.shortCode !== link.shortCode),
         ].slice(0, 100),
       );
-      form.reset();
+      form.reset();setAliasStatus('idle');
       touched.current = { longUrl: false, alias: false };
       setFieldErrors({ longUrl: "", alias: "" });
       if (persisted) toast.success("Your short link is ready.");
@@ -117,10 +125,11 @@ export default function App() {
         failure instanceof ApiError &&
         failure.code === "ALIAS_ALREADY_EXISTS"
       ) {
+        setAliasStatus("taken");
         focusField.current = "alias";
         setFieldErrors((previous) => ({
           ...previous,
-          alias: "This alias is already taken. Choose another.",
+          alias: "This alias is taken. Try another.",
         }));
       } else
         setError(
@@ -152,21 +161,21 @@ export default function App() {
   }
   return (
     <>
-      <header className="flex h-[66px] items-center justify-between border-b border-[#e2e7df] bg-white px-[max(24px,calc((100vw-1120px)/2))] max-[680px]:px-[18px]">
+      <header className="flex h-16 items-center justify-between gap-3 border-b border-[#e2e7df] bg-white px-4 sm:px-6 lg:px-[max(24px,calc((100vw-1120px)/2))]">
         <a className="flex items-center gap-2 text-[23px] font-bold tracking-[-1px]" href="/" aria-label="Shortlist home">
           <Link2 size={25} /> shortlist<span className="text-[#6d8e79]">.</span>
         </a>
         <span className="text-[11px] text-[#7c887d]">Guest workspace</span>
       </header>
-      <main className="mx-auto max-w-[1168px] px-6 py-[30px] max-[680px]:px-[14px] max-[680px]:py-5">
-        <div className="grid gap-7">
-          <section className="rounded-[7px] border border-[#e0e5dd] bg-white p-[22px] max-[680px]:p-[18px]">
+      <main className="mx-auto w-full min-w-0 max-w-[1168px] px-4 py-5 sm:px-6 sm:py-[30px]">
+        <div className="grid min-w-0 gap-6 sm:gap-7">
+          <section className="min-w-0 rounded-[7px] border border-[#e0e5dd] bg-white p-4 sm:p-[22px]">
             <h1 className="m-0 text-xl font-semibold tracking-[-0.5px]">Shorten URL</h1>
             <form noValidate onSubmit={(event) => void submit(event)}>
-              <div className="mt-[18px] grid grid-cols-[minmax(0,1fr)_minmax(150px,240px)_auto] items-start gap-4 [&>button]:mt-[26px] max-[680px]:grid-cols-1 max-[680px]:gap-[13px] max-[680px]:[&>button]:mt-0">
-                <div>
+              <div className="mt-[18px] grid min-w-0 grid-cols-1 items-start gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(180px,260px)_auto] [&>div]:min-w-0">
+                <div className="min-w-0 first:sm:col-span-2 first:lg:col-span-1">
                   <label className="mb-2 block text-xs font-medium [&_small]:ml-[5px] [&_small]:text-[10px] [&_small]:text-[#8b948b]" htmlFor="longUrl">Destination URL</label>
-                  <input className="h-[42px] w-full min-w-0 rounded-[5px] border border-[#dce3d9] bg-[#fdfefa] px-3 py-[10px] text-xs text-[#263b35] aria-invalid:border-[#ba6358] aria-invalid:bg-[#fffafa] aria-invalid:focus-visible:outline-[#dba69e]"
+                  <input className="h-11 w-full min-w-0 rounded-[5px] border border-[#dce3d9] bg-[#fdfefa] px-3 py-[10px] text-base sm:text-xs text-[#263b35] aria-invalid:border-[#ba6358] aria-invalid:bg-[#fffafa] aria-invalid:focus-visible:outline-[#dba69e]"
                     ref={urlInput}
                     aria-invalid={!!fieldErrors.longUrl}
                     aria-describedby="longUrl-error"
@@ -186,7 +195,7 @@ export default function App() {
                     disabled={pending}
                   />
                   <p
-                    className="mt-[6px] min-h-[33px] text-[11px] leading-[1.5] text-[#a13f35] max-[680px]:min-h-[17px]"
+                    className="mt-[6px] min-h-[17px] break-words text-[11px] leading-[1.5] lg:min-h-[33px] text-[#a13f35] max-[680px]:min-h-[17px]"
                     id="longUrl-error"
                     aria-live="polite"
                   >
@@ -197,16 +206,18 @@ export default function App() {
                   <label className="mb-2 block text-xs font-medium [&_small]:ml-[5px] [&_small]:text-[10px] [&_small]:text-[#8b948b]" htmlFor="alias">
                     Custom Alias <small>Optional</small>
                   </label>
-                  <input className="h-[42px] w-full min-w-0 rounded-[5px] border border-[#dce3d9] bg-[#fdfefa] px-3 py-[10px] text-xs text-[#263b35] aria-invalid:border-[#ba6358] aria-invalid:bg-[#fffafa] aria-invalid:focus-visible:outline-[#dba69e]"
+                  <input className="h-11 w-full min-w-0 rounded-[5px] border border-[#dce3d9] bg-[#fdfefa] px-3 py-[10px] text-base sm:text-xs text-[#263b35] aria-invalid:border-[#ba6358] aria-invalid:bg-[#fffafa] aria-invalid:focus-visible:outline-[#dba69e]"
                     ref={aliasInput}
-                    aria-invalid={!!fieldErrors.alias}
+                    aria-invalid={!!fieldErrors.alias || aliasStatus === "taken"}
                     aria-describedby="alias-error"
                     onBlur={(event) =>
                       validateField("alias", event.currentTarget.value)
                     }
                     onChange={(event) => {
-                      if (touched.current.alias)
-                        validateField("alias", event.currentTarget.value);
+                      const alias = event.currentTarget.value.trim();
+                      validateField("alias", alias);
+                      cancelAliasCheck.current();
+                      cancelAliasCheck.current = watchAlias(alias, setAliasStatus);
                     }}
                     id="alias"
                     name="alias"
@@ -215,14 +226,14 @@ export default function App() {
                     disabled={pending}
                   />
                   <p
-                    className="mt-[6px] min-h-[33px] text-[11px] leading-[1.5] text-[#a13f35] max-[680px]:min-h-[17px]"
-                    id="alias-error"
+                    className="mt-[6px] min-h-[17px] break-words text-[11px] leading-[1.5] lg:min-h-[33px] text-[#a13f35] data-[status=available]:text-[#267360] data-[status=checking]:text-[#829081] data-[status=error]:text-[#829081] max-[680px]:min-h-[17px]"
+                    id="alias-error" data-status={fieldErrors.alias ? 'invalid' : aliasStatus}
                     aria-live="polite"
                   >
-                    {fieldErrors.alias}
+                    {!fieldErrors.alias && aliasStatus === 'available' && <CircleCheck aria-hidden="true" size={13} className="mr-1 inline align-[-2px]"/>}{aliasStatus === 'taken' && <CircleAlert aria-hidden="true" size={13} className="mr-1 inline align-[-2px]"/>}{!fieldErrors.alias && aliasStatus === 'checking' && <LoaderCircle aria-hidden="true" size={12} className="mr-1 inline animate-spin motion-reduce:animate-none"/>}{fieldErrors.alias || (aliasStatus === 'taken' ? 'This alias is taken. Try another.' : aliasStatus === 'available' ? 'This alias is available.' : aliasStatus === 'checking' ? 'Checking availability…' : aliasStatus === 'error' ? 'Could not check availability.' : '')}
                   </p>
                 </div>
-                <button className="cursor-pointer rounded-[5px] border border-[#285e4c] bg-[#285e4c] px-[13px] py-[9px] text-xs font-semibold text-white min-h-[42px] hover:bg-[#204e3f] disabled:cursor-wait disabled:opacity-55" type="submit" disabled={pending}>
+                <button className="cursor-pointer rounded-[5px] border border-[#285e4c] bg-[#285e4c] px-[13px] py-[9px] text-xs font-semibold text-white min-h-11 w-full sm:mt-[26px] lg:w-auto hover:bg-[#204e3f] disabled:cursor-default disabled:opacity-55" type="submit" disabled={pending || aliasStatus === "taken"}>
                   {pending ? "Creating…" : "Shorten URL"}
                 </button>
               </div>
@@ -233,7 +244,7 @@ export default function App() {
               )}
             </form>
           </section>
-          <section className="library" aria-labelledby="library-title">
+          <section className="min-w-0" aria-labelledby="library-title">
             <div className="flex items-center justify-between">
               <h2 className="m-0 text-xl font-semibold tracking-[-0.5px]" id="library-title">Your Links</h2>
               <span className="text-[11px] text-[#7b8776]">
@@ -249,15 +260,15 @@ export default function App() {
                 <p>No links yet.</p>
               </div>
             ) : (
-              <div className="mt-4 overflow-hidden rounded-[7px] border border-[#dfe5db]">
+              <div className="mt-4 min-w-0 overflow-hidden rounded-[7px] border border-[#dfe5db]">
                 {links.map((link) => {
                   const expired =
                     link.expiresAt !== null &&
                     Date.parse(link.expiresAt) <= observedAt;
                   return (
-                    <article className="flex items-center gap-4 border-b border-[#e8ece5] bg-white px-5 py-[17px] last:border-b-0 max-[680px]:flex-wrap max-[680px]:gap-[10px] max-[680px]:p-[15px]" key={link.shortCode}>
+                    <article className="grid min-w-0 grid-cols-[32px_minmax(0,1fr)] items-center gap-x-3 gap-y-3 border-b border-[#e8ece5] bg-white p-4 last:border-b-0 lg:flex lg:gap-4 lg:px-5 lg:py-[17px]" key={link.shortCode}>
                       <Favicon destination={link.longUrl} />
-                      <div className="min-w-0 flex-1 max-[680px]:basis-[calc(100%-50px)]">
+                      <div className="min-w-0 flex-1">
                         <a
                           className="text-sm font-semibold wrap-anywhere"
                           href={link.shortUrl}
@@ -273,9 +284,9 @@ export default function App() {
                           <span className="mt-1 inline-block text-[10px] text-[#a16b53]">Expired</span>
                         )}
                       </div>
-                      <div className="flex shrink-0 gap-[3px] max-[680px]:ml-10 max-[680px]:gap-[7px] [&_svg]:size-4 [&_svg]:stroke-[1.7] [&_button]:flex [&_button]:size-[33px] [&_button]:cursor-pointer [&_button]:items-center [&_button]:justify-center [&_button]:rounded [&_button]:border-0 [&_button]:bg-transparent [&_button]:p-[7px] [&_button]:text-[#6a7e70] [&_button:hover]:bg-[#eff3ed]">
+                      <div className="col-span-2 grid min-w-0 grid-cols-3 gap-1 min-[360px]:grid-cols-6 border-t border-[#edf0e9] pt-2 lg:flex lg:shrink-0 lg:gap-1 lg:border-0 lg:pt-0 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:stroke-[1.7]">
                         <a
-                          className="flex size-[33px] items-center justify-center rounded p-[7px] text-[#6a7e70] hover:bg-[#eff3ed]"
+                          className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9"
                           href={link.shortUrl}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -284,14 +295,14 @@ export default function App() {
                         >
                           <ExternalLink />
                         </a>
-                        <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
+                        <button className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9"
                           title="Copy URL"
                           aria-label="Copy URL"
                           onClick={() => void copy(link)}
                         >
                           <Copy />
                         </button>
-                        <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
+                        <button className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9"
                           title="Analytics"
                           aria-label="Analytics"
                           onClick={() =>
@@ -300,14 +311,14 @@ export default function App() {
                         >
                           <ChartColumn />
                         </button>
-                        <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
+                        <button className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9"
                           title="QR Code"
                           aria-label="QR Code"
                           onClick={() => setSelected({ link, type: "qr" })}
                         >
                           <QrCode />
                         </button>
-                        <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
+                        <button className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9"
                           title="Share URL"
                           aria-label="Share URL"
                           onClick={() => void share(link)}
@@ -315,7 +326,7 @@ export default function App() {
                           <Share2 />
                         </button>
                         <button
-                          className="text-[#a75f53]! hover:bg-[#fcf0ec]!"
+                          className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-2 text-[#6a7e70] hover:bg-[#eff3ed] lg:size-9 lg:min-h-9 text-[#a75f53]! hover:bg-[#fcf0ec]!"
                           title="Remove from local history"
                           aria-label={`Remove ${link.shortCode} from local history`}
                           onClick={() => {

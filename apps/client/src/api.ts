@@ -69,3 +69,24 @@ export async function shareShortUrl(url: string): Promise<string | null> {
     return 'Sharing failed. Select and copy the short URL instead.';
   }
 }
+
+export type AliasStatus = 'idle' | 'checking' | 'available' | 'taken' | 'error';
+export interface AliasResult { alias: string; available: boolean }
+export async function aliasAvailability(alias: string, signal: AbortSignal): Promise<AliasResult> {
+  const response = await checked(await fetch(`${base}/api/v1/urls/alias-availability?alias=${encodeURIComponent(alias)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }));
+  const value: unknown = await response.json();
+  if (!value || typeof value !== 'object' || !('alias' in value) || value.alias !== alias || !('available' in value) || typeof value.available !== 'boolean') throw new Error('Invalid availability response');
+  return { alias, available: value.available };
+}
+// One cancellable debounce per input value; late responses cannot publish after cleanup.
+export function watchAlias(alias: string, update: (status: AliasStatus) => void,
+  query: (alias: string, signal: AbortSignal) => Promise<AliasResult> = aliasAvailability): () => void {
+  const controller = new AbortController(); let active = true;
+  if (!alias || validateAlias(alias)) { update('idle'); return () => { active = false; controller.abort(); }; }
+  update('checking');
+  const timer = setTimeout(() => {
+    void query(alias, controller.signal).then(result => { if (active) update(result.available ? 'available' : 'taken'); })
+      .catch(() => { if (active) update('error'); });
+  }, 450);
+  return () => { active = false; clearTimeout(timer); controller.abort(); };
+}

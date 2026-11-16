@@ -25,7 +25,7 @@ export default function Dialog({
   return (
     <dialog
       ref={ref}
-      className={wide ? "border border-[#dde4d8] p-0 text-[#263b35] bg-[#fcfdf9] shadow-[0_20px_90px_#15312322] backdrop:bg-[#1c302a88] ml-auto mr-0 my-0 h-dvh max-h-dvh w-full max-w-[960px] rounded-l-xl rounded-r-none max-[680px]:rounded-none" : "border border-[#dde4d8] p-0 text-[#263b35] bg-[#fcfdf9] shadow-[0_20px_90px_#15312322] backdrop:bg-[#1c302a88] m-auto max-h-[92dvh] w-[calc(100%-24px)] max-w-[480px] rounded-xl"}
+      className={wide ? "min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain border border-[#dde4d8] p-0 text-[#263b35] bg-[#fcfdf9] shadow-[0_20px_90px_#15312322] backdrop:bg-[#1c302a88] ml-auto mr-0 my-0 h-dvh max-h-dvh w-full max-w-[960px] rounded-none sm:rounded-l-xl" : "border border-[#dde4d8] p-0 text-[#263b35] bg-[#fcfdf9] shadow-[0_20px_90px_#15312322] backdrop:bg-[#1c302a88] m-auto max-h-[92dvh] w-[calc(100%_-_24px)] max-w-[480px] rounded-xl"}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -35,13 +35,13 @@ export default function Dialog({
       }}
       aria-labelledby="dialog-title"
     >
-      <div className={wide ? "p-[34px] max-[680px]:p-5" : "p-[30px] max-[680px]:p-5"}>
-        <header className="mb-[18px] flex items-center justify-between gap-[15px] [&_h2]:mt-2 [&_h2]:text-2xl [&_h2]:font-medium [&_h2]:tracking-[-0.7px] max-[680px]:[&_h2]:text-[21px]">
+      <div className={wide ? "min-w-0 p-4 sm:p-[34px]" : "min-w-0 p-4 sm:p-[30px]"}>
+        <header className="mb-[18px] flex min-w-0 items-center justify-between gap-[15px] [&_h2]:mt-2 [&_h2]:text-2xl [&_h2]:font-medium [&_h2]:tracking-[-0.7px] max-[680px]:[&_h2]:text-[21px]">
           <div>
             <h2 id="dialog-title">{title}</h2>
           </div>
           <button
-            className="cursor-pointer rounded-[5px] border-0 bg-transparent p-[9px] text-lg hover:bg-[#edf2ed]"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent p-[9px] text-lg hover:bg-[#edf2ed]"
             aria-label="Close dialog"
             onClick={close}
           >

@@ -60,3 +60,14 @@ export async function createUrl(
   }
   throw new Error('Short code collision retry limit exhausted');
 }
+
+export async function aliasExists(alias: string, model: () => ReturnType<typeof getUrlModel>, isConnected: () => boolean): Promise<boolean> {
+  if (!isConnected()) throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable');
+  try {
+    // The unique shortCode index covers this read; expired/disabled records still reserve names.
+    return (await model().exists({ shortCode: alias }).maxTimeMS(2000).exec()) !== null;
+  } catch (error) {
+    if (!isConnected() || isDatabaseUnavailable(error)) throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable');
+    throw new Error('Alias availability lookup failed');
+  }
+}

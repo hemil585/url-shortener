@@ -111,8 +111,8 @@ export default function Analytics({
   return (
     <>
       <p className="mb-[25px] text-xs text-[#82917d] wrap-anywhere">{link.shortUrl}</p>
-      <div className="mb-[23px] flex flex-wrap justify-between gap-[15px] max-[680px]:[&_button]:px-[10px] max-[680px]:[&_button]:py-2">
-        <div className="flex gap-[3px] rounded-md bg-[#eef2e9] p-[3px] max-[680px]:flex-wrap [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-[13px] [&_button]:py-[7px] [&_button[aria-pressed=true]]:bg-[#285e4c] [&_button[aria-pressed=true]]:text-white" aria-label="Analytics date range">
+      <div className="mb-5 flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between [&_button]:min-h-11">
+        <div className="grid w-full min-w-0 grid-cols-5 gap-[3px] rounded-md bg-[#eef2e9] p-[3px] sm:flex sm:w-auto [&_button]:min-w-0 [&_button]:whitespace-nowrap [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-1 sm:[&_button]:px-[13px] [&_button]:py-[7px] [&_button[aria-pressed=true]]:bg-[#285e4c] [&_button[aria-pressed=true]]:text-white" aria-label="Analytics date range">
           {(["24h", "7d", "30d", "90d", "all"] as Range[]).map((value) => (
             <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
               key={value}
@@ -133,7 +133,7 @@ export default function Analytics({
             </button>
           ))}
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex">
           <button className="cursor-pointer rounded-[5px] border border-[#dce3de] bg-white px-[13px] py-[9px] text-xs font-semibold text-[#344c42] hover:bg-[#edf2ed] disabled:cursor-wait disabled:opacity-55"
             disabled={exporting || state.loading || !!state.error}
             onClick={() => void download("csv")}
@@ -155,7 +155,7 @@ export default function Analytics({
       )}
       {data && (
         <div
-          className="mb-2 flex min-h-8 items-center gap-[10px] text-xs text-[#7b877b] [&_button]:px-2 [&_button]:py-1"
+          className="mb-2 flex min-w-0 flex-wrap break-words min-h-8 items-center gap-[10px] text-xs text-[#7b877b] [&_button]:px-2 [&_button]:py-1"
           role={state.error ? "alert" : "status"}
           aria-live="polite"
         >
@@ -208,7 +208,7 @@ export default function Analytics({
           aria-busy={state.loading}
           inert={state.loading}
         >
-          <div className="grid grid-cols-4 gap-px overflow-hidden rounded-lg border border-[#e0e7da] bg-[#e0e7da] max-[680px]:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#e0e7da] bg-[#e0e7da] sm:grid-cols-4">
             {[
               ["Total clicks", data.overview.totalClicks.toLocaleString()],
               ["Known visitors", data.overview.uniqueVisitors.toLocaleString()],
@@ -220,7 +220,7 @@ export default function Analytics({
                   : "No clicks yet",
               ],
             ].map(([title, value]) => (
-              <div key={title} className="bg-white px-4 py-5 [&_span]:mb-[14px] [&_span]:block [&_span]:text-[10px] [&_span]:text-[#85937c] [&_strong]:text-[26px] [&_strong]:font-medium [&_strong]:tracking-[-0.8px] last:[&_strong]:text-[19px]">
+              <div key={title} className="min-w-0 break-words bg-white px-3 py-4 sm:px-4 sm:py-5 [&_span]:mb-[14px] [&_span]:block [&_span]:text-[10px] [&_span]:text-[#85937c] [&_strong]:text-[26px] [&_strong]:font-medium [&_strong]:tracking-[-0.8px] last:[&_strong]:text-[19px]">
                 <span>{title}</span>
                 <strong>{value}</strong>
               </div>
@@ -233,7 +233,7 @@ export default function Analytics({
             people.
           </p>
           <section className="my-[22px] rounded-[7px] border border-[#e1e7dc] bg-white p-[22px] max-[680px]:p-[14px]">
-            <div className="flex items-center gap-[10px] justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[13px] font-semibold">Clicks over time</h3>
               <span className="text-xs leading-[1.7] text-[#829081]">
                 UTC · {data.series.interval} buckets
@@ -244,7 +244,7 @@ export default function Analytics({
                 No clicks in this range. Share your link to get started.
               </p>
             )}
-            <div className="mt-5 h-60 w-full">
+            <div className="mt-5 h-52 w-full min-w-0 sm:h-60">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={data.series.data}
@@ -315,9 +315,9 @@ export default function Analytics({
               </ResponsiveContainer>
             </div>
           </section>
-          <div className="grid grid-cols-2 gap-4 max-[680px]:grid-cols-1">
+          <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
             {groups.map((group, index) => (
-              <section className="rounded-[7px] border border-[#e1e7dc] bg-white p-[22px] [&_h3]:mb-5" key={group}>
+              <section className="min-w-0 rounded-[7px] border border-[#e1e7dc] bg-white p-4 sm:p-[22px] [&_h3]:mb-5" key={group}>
                 <h3 className="text-[13px] font-semibold">
                   {group === "operating-systems"
                     ? "Operating systems"
@@ -334,7 +334,7 @@ export default function Analytics({
                       row.operatingSystem ??
                       "Unknown";
                     return (
-                      <div className="my-4 [&>div:first-child]:flex [&>div:first-child]:justify-between [&>div:first-child]:gap-[10px] [&>div:first-child]:text-[11px] [&>div:first-child]:wrap-anywhere [&_strong]:whitespace-nowrap [&_strong]:font-medium [&_small]:ml-2 [&_small]:text-[#8a9980]" key={`${name}-${i}`}>
+                      <div className="my-4 [&>div:first-child]:min-w-0 [&>div:first-child]:flex [&>div:first-child]:justify-between [&>div:first-child]:gap-[10px] [&>div:first-child]:text-[11px] [&>div:first-child]:wrap-anywhere [&_strong]:shrink-0 [&_strong]:whitespace-nowrap [&_strong]:font-medium [&_small]:ml-2 [&_small]:text-[#8a9980]" key={`${name}-${i}`}>
                         <div>
                           <span>{name}</span>
                           <strong>

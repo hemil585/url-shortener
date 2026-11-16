@@ -23,7 +23,8 @@ function setup() {
     stored.set(code, document);
     return document;
   });
-  const model = { create: insert } as unknown as ReturnType<typeof databasePackage.getUrlModel>;
+  const exists = vi.fn((filter: { shortCode: string }) => ({ maxTimeMS: () => ({ exec: async () => stored.has(filter.shortCode) ? { _id: 'private-id' } : null }) }));
+  const model = { create: insert, exists } as unknown as ReturnType<typeof databasePackage.getUrlModel>;
   const getModel = vi.spyOn(databasePackage, 'getUrlModel').mockReturnValue(model);
   vi.spyOn(databasePackage, 'isShortCodeConflict').mockImplementation(error => error === aliasConflict);
   vi.spyOn(databasePackage, 'isDatabaseUnavailable').mockImplementation(error => error === networkFailure);
@@ -40,7 +41,7 @@ function setup() {
   const app = buildApp({ logger: false }, env, database);
   const generate = vi.spyOn(app, 'generateShortCode');
   const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/v1/urls', payload: JSON.stringify(payload), headers: { 'content-type': 'application/json' } });
-  return { app, post, insert, stored, generate, reserve, database, getModel };
+  return { app, post, insert, stored, generate, reserve, database, getModel, exists };
 }
 
 describe('POST /api/v1/urls', () => {
@@ -207,5 +208,35 @@ describe('POST /api/v1/urls', () => {
         expect(stored.get(response.json().shortCode)?.expiresAt).toEqual(new Date(expected));
       }
     } finally { await app.close(); }
+  });
+});
+
+describe('GET alias availability', () => {
+  it('checks indexed case-sensitive existence including expired/disabled records without writes or ID allocation', async () => {
+    const { app, stored, exists, insert, generate } = setup();
+    stored.set('TakenAlias', { isActive: false, expiresAt: new Date('2000-01-01'), longUrl: 'https://private.example' });
+    try {
+      for (const [alias, available] of [['NewAlias', true], ['TakenAlias', false], ['takenalias', true]] as const) {
+        const response = await app.inject('/api/v1/urls/alias-availability?alias=' + alias);
+        expect(response.statusCode).toBe(200);expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.json()).toEqual(available ? { alias, available } : { alias, available, reason: 'ALREADY_EXISTS' });
+        expect(exists).toHaveBeenLastCalledWith({ shortCode: alias });expect(response.body).not.toContain('private');
+      }
+      expect(insert).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+  it('rejects reserved, invalid, missing, duplicated and unknown query fields before lookup', async () => {
+    const { app, exists } = setup();
+    try {
+      for (const query of ['alias=ADMIN', 'alias=abc', 'alias=bad!', '', 'alias=GoodAlias&extra=1', 'alias=First&alias=Second']) {
+        expect((await app.inject('/api/v1/urls/alias-availability?' + query)).statusCode).toBe(400);
+      }
+      expect(exists).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+  it('returns a sanitized dependency error when MongoDB is unavailable', async () => {
+    const { app, database, exists } = setup();await app.ready();database.isConnected.mockReturnValue(false);
+    try { const response = await app.inject('/api/v1/urls/alias-availability?alias=GoodAlias');expect(response.statusCode).toBe(503);expect(exists).not.toHaveBeenCalled(); }
+    finally { await app.close(); }
   });
 });
