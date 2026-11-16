@@ -1,6 +1,7 @@
 import { buildApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { startClickEventConsumer } from './consumers/click-events.js';
+import { clickhouse } from '@repo/analytics-db';
 
 // Validate before constructing Fastify; never log the raw environment.
 let env: ReturnType<typeof loadEnv>;
@@ -11,7 +12,9 @@ try {
   process.exit(1);
 }
 
-const app = buildApp({}, env);
+let ingestionReady = false;
+clickhouse.initialize(env);
+const app = buildApp({}, env, () => ingestionReady);
 let stopConsumer: (() => void | Promise<void>) | undefined;
 let shuttingDown = false;
 
@@ -24,12 +27,13 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     process.exit(1);
   }, 10_000);
   try {
-    // Close HTTP immediately to reject new connections and drain active requests.
     // Attempt all cleanup paths, even if a future dependency cleanup fails.
-    const results = await Promise.allSettled([
-      app.close(),
-      Promise.resolve().then(() => stopConsumer?.()),
-    ]);
+    // Stop consumer work before closing its persistence resources, then HTTP.
+    const results = [];
+    ingestionReady = false;
+    for (const cleanup of [() => stopConsumer?.(), () => clickhouse.close(), () => app.close()]) {
+      results.push(...await Promise.allSettled([Promise.resolve().then(cleanup)]));
+    }
     for (const result of results) {
       if (result.status === 'rejected') {
         app.log.error({ err: result.reason }, 'Shutdown failed');
@@ -47,7 +51,7 @@ process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
-  if (!shuttingDown) stopConsumer = startClickEventConsumer(app.log, env);
+  if (!shuttingDown) stopConsumer = startClickEventConsumer(app.log, env, undefined, clickhouse, value => { ingestionReady = value && !shuttingDown; });
   if (!shuttingDown) app.log.info({ port: env.PORT, host: env.HOST, environment: env.NODE_ENV }, 'Startup completed');
 } catch (error) {
   app.log.error({ err: error }, 'Startup failed');

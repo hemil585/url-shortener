@@ -1,3 +1,9 @@
 # @repo/analytics-db
 
-Reserved for future client utilities and contracts. No infrastructure client or server is implemented. Applications must not depend on this package yet.
+Official ClickHouse HTTP client lifecycle and batch inserts for Analytics Service only. Importing this package opens no network connections. `clickhouse.initialize(config)` constructs one pooled client per process; `verify()` checks the required table, `insert(rows, signal)` waits for a synchronous JSONEachRow insertion response, and `close()` releases HTTP resources. Raw connection errors, payloads and credentials are excluded from errors/logs. Requests have configurable timeouts; temporary failures reuse the client.
+
+The explicit root command `pnpm analytics:db:init` loads only this package's ignored `.env` plus process overrides. It reads `infra/clickhouse/init.sql`, creates the configured database/table if absent, verifies the table and closes the client. It never deletes rows, truncates tables or inserts demonstration data. Existing tables are not migrated automatically. For Docker, use `docker compose run --rm analytics-db-init`, which loads Analytics Service's environment and mounts the same SQL file.
+
+`url_clicks` is a monthly-partitioned ReplacingMergeTree sorted by `(shortCode, timestamp, eventId)`, with UTC DateTime64(3), nullable visitorId and low-cardinality categorical dimensions. No automatic retention TTL is imposed. ReplacingMergeTree deduplication occurs during merges and is not an immediate unique index. Retries/crashes can create physical duplicates. Future queries must deduplicate by eventId before counting/filtering (see root README). `FINAL` only deduplicates identical sorting keys and is insufficient for inconsistent eventId reuse across keys/partitions.
+
+Normal inserts use `async_insert=0` and `wait_end_of_query=1`. A successful response precedes the Kafka commit; an ambiguous failure may be replayed. No exactly-once guarantee or synchronous replication is claimed for this single-node development server. Resources are bounded with two connections, two query threads and a 256 MB per-insert memory limit.

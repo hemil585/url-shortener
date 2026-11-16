@@ -3,6 +3,16 @@ import { buildApp } from './app.js';
 import { parseEnv } from './config/env.js';
 
 describe('analytics-service', () => {
+  it('keeps liveness independent while readiness follows ingestion availability', async () => {
+    let ready = false;
+    const app = buildApp({ logger: false }, parseEnv({}), () => ready);
+    try {
+      expect((await app.inject('/health')).statusCode).toBe(200);
+      expect((await app.inject('/ready')).statusCode).toBe(503);
+      ready = true; expect((await app.inject('/ready')).statusCode).toBe(200);
+      ready = false; expect((await app.inject('/ready')).statusCode).toBe(503);
+    } finally { await app.close(); }
+  });
   it('exposes liveness and readiness after initialization and closes cleanly', async () => {
     const app = buildApp({ logger: false });
     try {

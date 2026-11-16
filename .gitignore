@@ -7,5 +7,6 @@ coverage/
 !.env.example
 *.tsbuildinfo
 *.log
+*.mmdb
 *.tmp
 .DS_Store

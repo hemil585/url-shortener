@@ -38,7 +38,9 @@
         "SHORT_URL_BASE",
         "REDIS_*",
         "URL_CACHE_*",
-        "KAFKA_*"
+        "KAFKA_*",
+        "CLICKHOUSE_*",
+        "GEOIP_DB_PATH"
       ]
     },
     "lint": {

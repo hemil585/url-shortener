@@ -12,11 +12,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@repo/types": "workspace:*",
-    "fastify": "5.12.8",
-    "@repo/utils": "workspace:*",
+    "@repo/analytics-db": "workspace:*",
     "@repo/config": "workspace:*",
-    "@repo/messaging": "workspace:*"
+    "@repo/messaging": "workspace:*",
+    "@repo/types": "workspace:*",
+    "@repo/utils": "workspace:*",
+    "fastify": "5.12.8",
+    "ua-parser-js": "2.0.10"
   },
   "devDependencies": {
     "tsx": "4.23.15",

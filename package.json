@@ -13,7 +13,8 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
-    "db:init": "turbo run build --filter=@repo/database && pnpm --filter @repo/database db:init"
+    "db:init": "turbo run build --filter=@repo/database && pnpm --filter @repo/database db:init",
+    "analytics:db:init": "turbo run build --filter=@repo/analytics-db && pnpm --filter @repo/analytics-db db:init"
   },
   "devDependencies": {
     "turbo": "2.11.11",

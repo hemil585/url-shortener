@@ -4,6 +4,26 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./package.json": "./package.json"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "db:init": "node dist/init.js"
+  },
+  "dependencies": {
+    "@clickhouse/client": "1.25.0",
+    "@repo/config": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "5.1.0"
   }
 }

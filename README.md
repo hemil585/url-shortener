@@ -2,7 +2,7 @@
 
 An incremental TypeScript URL shortener project for demonstrating service isolation, distributed ID allocation, caching, asynchronous event processing, and containerized deployment.
 
-The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. HTTP redirects with Redis fallback are implemented; authentication, analytics storage and dashboard queries remain future phases; asynchronous click events and validation-only consumption are implemented.
+The repository implements the backend foundation, Mongoose integration, distributed ID range allocation, secure six-character codes, and URL creation with custom aliases and optional expiration. HTTP redirects with Redis fallback are implemented; Kafka-to-ClickHouse ingestion and enrichment are implemented; authentication, dashboards and analytics query endpoints remain future phases.
 
 ## Stack
 
@@ -23,7 +23,7 @@ packages/
   database/                   Mongoose singleton, URL/Counter models, and indexes
   cache/                      Optional Redis lifecycle and URL cache helpers
   messaging/                  Future Kafka client utilities
-  analytics-db/               Future ClickHouse client utilities
+  analytics-db/               Managed ClickHouse client and schema initialization
 infra/
   nginx/                      kafka/ clickhouse/ monitoring/ scripts/
 docs/
@@ -31,7 +31,7 @@ docs/
   implementation-plan.md
 ```
 
-NGINX gateway configuration and a scoped backend Compose deployment are implemented. Kafka, ClickHouse and monitoring directories remain reserved. Applications never import code from other applications.
+NGINX gateway configuration and a scoped backend Compose deployment are implemented. Kafka and ClickHouse infrastructure are implemented; monitoring remains reserved. Applications never import code from other applications.
 
 ## Prerequisites and installation
 
@@ -55,7 +55,7 @@ pnpm db:init
 pnpm dev
 ```
 
-If Corepack is unavailable, install pnpm 12.18.0 using your preferred pnpm installation method. Redirect and Code Generation Services require an accessible MongoDB deployment (local or Atlas). Analytics and the client can run without MongoDB. Redis is optional for Redirect Service; Kafka is optional for redirects; ClickHouse is not required.
+If Corepack is unavailable, install pnpm 12.18.0 using your preferred pnpm installation method. Redirect and Code Generation Services require an accessible MongoDB deployment (local or Atlas). Analytics and the client can run without MongoDB. Redis is optional for Redirect Service; Kafka is optional for redirects. Analytics ingestion requires Kafka and an initialized ClickHouse table; HTTP liveness remains available when either dependency is down.
 
 ## Local applications
 
@@ -91,9 +91,9 @@ Every application and shared package has a local `.env` and a tracked `.env.exam
 
 The client dev server and build preview read `PORT` and `HOST` from `apps/client/.env`, with defaults of 3000 and 0.0.0.0. Process settings override file values; explicit Vite CLI flags can override the server settings. Both values are validated, and the config resolves the client directory independently of the shell directory. Backend HTTP and MongoDB variables are already consumed through each service’s validated environment object and the Mongoose connection options.
 
-The client API URL and ClickHouse keys are naming suggestions for deferred integrations. Kafka keys are now consumed by Redirect and Analytics Service. Redirect Service now consumes its Redis settings; shared cache configuration comes from the service, without loading the cache package’s `.env`. Templates intentionally contain no values. After copying a template, fill required keys and either set optional values or remove their blank entries so schema defaults apply. Keep the same intended MongoDB deployment and database name in both services and the database initialization package.
+The client API URL is reserved for future frontend API calls; ClickHouse settings are consumed by Analytics Service. Kafka keys are now consumed by Redirect and Analytics Service. Redirect Service now consumes its Redis settings; shared cache configuration comes from the service, without loading the cache package’s `.env`. Templates intentionally contain no values. After copying a template, fill required keys and either set optional values or remove their blank entries so schema defaults apply. Keep the same intended MongoDB deployment and database name in both services and the database initialization package.
 
-Analytics Service keeps Fastify setup in `app.ts` and process startup/shutdown in `index.ts`. Its `src/routes/`, `src/services/`, and `src/consumers/` modules separate HTTP handlers, service logic, and the background lifecycle. The consumer currently only logs startup/shutdown; Kafka processing, ClickHouse storage, and analytics query endpoints remain unimplemented. The HTTP server keeps the process alive, replacing the standalone worker’s idle timer.
+Analytics Service keeps Fastify setup in `app.ts` and process startup/shutdown in `index.ts`. Its `src/routes/`, `src/services/`, and `src/consumers/` modules separate HTTP handlers, service logic, and the background lifecycle. The consumer validates/enriches Kafka batches and persists them in ClickHouse before committing offsets; analytics query endpoints remain deferred. The HTTP server keeps the process alive, replacing the standalone worker’s idle timer.
 
 All three services expose `GET /health` (200, process liveness, service name, and timestamp) and `GET /ready` (200 after required initialization). Redirect and Code Generation Services return 503 for known MongoDB disconnections; a failed initial connection prevents HTTP startup. Readiness becomes false during shutdown; Fastify rejects new requests with 503 where it can still respond. These endpoints do not query external systems; MongoDB readiness reads Mongoose connection state, which is not a guarantee that every operation will succeed. Services drain active requests on SIGINT/SIGTERM with a ten-second deadline, ignore duplicate shutdown signals, and exit unsuccessfully on cleanup failure. Analytics stops its background lifecycle alongside HTTP. Use Ctrl+C to stop development.
 
@@ -201,7 +201,7 @@ The handler returns an empty 302 with `Location` and `Cache-Control: no-store` f
 
 Missing mappings return 404 `NOT_FOUND`; expired (including expiration exactly at server time) or disabled mappings return 410 `GONE`. Matching invalid code parameters return 400 `VALIDATION_ERROR`. Unmatched paths retain 404. Errors keep `{ error: { code, message, requestId } }` and `X-Request-ID`; 404/410 responses also use no-store. Known MongoDB disconnection or driver availability errors on cache misses return 503 `SERVICE_UNAVAILABLE`, while unexpected errors return 500. A valid cache hit can still redirect during a temporary MongoDB outage, although `/ready` continues reporting the required MongoDB state.
 
-Best-effort invalidation and TTL provide eventual consistency, so an older active cache entry may remain usable until invalidated or expired. Immediate revocation across concurrent requests is not guaranteed. Expired/disabled documents are retained and codes are never reused. ClickHouse persistence and analytics queries remain deferred.
+Best-effort invalidation and TTL provide eventual consistency, so an older active cache entry may remain usable until invalidated or expired. Immediate revocation across concurrent requests is not guaranteed. Expired/disabled documents are retained and codes are never reused. ClickHouse ingestion is implemented; analytics query endpoints remain deferred.
 
 ## Redis URL cache
 
@@ -238,7 +238,7 @@ redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy a
 
 ## NGINX gateway and container networking
 
-`compose.yaml` runs the three backend apps, official `nginx:1.30.6-alpine`, and private `redis:8.4.8-alpine`. Only gateway port 8080 is published for backend HTTP; Kafka also has a loopback-only host development listener on port 9094. app ports 3001/3002/3003 stay on an unpublished Docker bridge. Outbound access is enabled for Atlas/external Redis. This is not a Docker `internal: true` network, which would block required external connectivity. Kafka now runs privately in KRaft mode with a persistent volume; its host listener binds only to loopback. There are no fixed container names, MongoDB, ClickHouse or frontend containers. React/Vite remains in `apps/client` on port 3000.
+`compose.yaml` runs the three backend apps, official `nginx:1.30.6-alpine`, and private `redis:8.4.8-alpine`. Only gateway port 8080 is published for backend HTTP; Kafka also has a loopback-only host development listener on port 9094. app ports 3001/3002/3003 stay on an unpublished Docker bridge. Outbound access is enabled for Atlas/external Redis. This is not a Docker `internal: true` network, which would block required external connectivity. Kafka now runs privately in KRaft mode with a persistent volume; its host listener binds only to loopback. ClickHouse runs on the private network with a persistent volume. There are no fixed container names, MongoDB or frontend containers. React/Vite remains in `apps/client` on port 3000.
 
 `infra/Dockerfile` builds a selected app through Turborepo, uses pnpm deploy with production dependencies, and runs compiled output as the Node image's non-root user. Backend package `files: ["dist"]` ensures compiled output survives deployment packaging. `.dockerignore` excludes real environment files, credentials, dependencies and host build artifacts. Runtime configuration is injected from each service's ignored local `.env` through Compose `env_file`. Compose forces production mode, 0.0.0.0 and fixed internal ports, and sets creation's `SHORT_URL_BASE=http://localhost:8080`. No root `.env` is needed.
 
@@ -308,7 +308,7 @@ Values come from each consuming service's `.env`, with process overrides; exampl
 
 The publisher has one in-flight connect/send operation, at most one batch, and a bounded memory queue. Enqueue is not delivery acknowledgment. Full queues drop newest events; invalid events are also dropped. Flush/connect failures increment metrics; failed/ambiguous sent batches are dropped rather than requeued at application level. KafkaJS has two bounded retries, 500ms connection timeout and 1000ms request/send timeouts. Remaining queued events may be sent after recovery; the interval retries connection through the same managed producer. Each batch uses `acks=-1`; event UUIDs are Kafka message keys with the default KafkaJS partitioner, distributing one viral link's clicks across partitions instead of ordering them by short code. Enqueued/acknowledged/dropped/failure/depth metrics stay internal; drop warnings are aggregated at most once per 30 seconds. Shutdown stops enqueues, attempts a three-second drain, then bounds disconnect to one second and abandons remaining memory events. Crash losses and duplicate events after ambiguous retries are possible; exactly-once delivery is not claimed. Future ingestion should deduplicate by stable eventId.
 
-The Analytics consumer validates small payloads and records processed/invalid/crash counts, summarized every 30 seconds without event payloads. **It performs no storage and commits no offsets** (`autoCommit: false`); restarts may replay retained events from the beginning for this group. Counts are development observations, not durable analytics. Initial connection/subscription failures retry after five seconds; KafkaJS handles retriable runtime crashes. Shutdown cancels startup retries, stops consumption and disconnects within bounded waits. `/health` and `/ready` describe HTTP availability, not proof of consumer readiness or persisted ingestion. ClickHouse and offset commit semantics will be implemented together in a later phase.
+The Analytics consumer now persists enriched batches in ClickHouse before explicit offset commits. See ClickHouse ingestion below for batching, poison-message discard, replay/deduplication and ingestion readiness behavior.
 
 ```sh
 docker compose up -d kafka redis
@@ -323,9 +323,64 @@ docker compose logs --tail=50 analytics-service
 
 KafkaJS 2.2.4 can emit Node 24 `TimeoutNegativeWarning` during request-queue scheduling (an upstream timer computes an already-elapsed delay). This was observed during live verification; message delivery, consumer processing, broker-outage redirects and restart recovery all passed. Warnings are not globally suppressed and KafkaJS internals are not patched.
 
+## ClickHouse ingestion
+
+Analytics Service now persists enriched `url.clicks` batches using official `@clickhouse/client`. It still exposes only `/health` and `/ready`; no analytics query endpoints, dashboard or exports are implemented. Redirect and Code Generation Services do not depend on ClickHouse. The existing Kafka event contract and redirect publisher are unchanged.
+
+`packages/analytics-db/src/clickhouse.ts` owns one explicitly initialized HTTP client per process, with pooled connections and request timeouts. `services/ingestion.ts` processes bounded Kafka chunks (default 500) without a second event queue. It validates and enriches valid records, waits for synchronous JSONEachRow insertion, rechecks ownership and commits the next Kafka offset explicitly. Automatic batch resolution and auto-commit are disabled. Heartbeats continue during writes/backoff; partition concurrency is one. Stale/stopped/aborted batches do not commit, and commit failures leave records replayable. A crash after database acknowledgment but before offset commit can insert duplicates on replay.
+
+Temporary writes retry with exponential backoff from 500ms to 5s, continuing only while the batch is owned and the consumer is running. No later chunk advances past a failed earlier write. Errors set readiness false and produce rate-limited warnings; recovery restores it. Kafka initial startup first verifies the table and retries unavailable dependencies after five seconds. `/health` remains independent of ingestion availability; `/ready` now reflects consumer/ingestion state. Shutdown stops the consumer, allows a bounded batch drain, aborts unfinished work, disconnects Kafka, closes ClickHouse, then closes HTTP. An interrupted write may have persisted and will be safely replayed.
+
+Poison policy: deterministic invalid JSON/schema/version/metadata and oversized/null records are **explicitly discarded**, counted in invalid/discarded metrics, and warned with partition/offset metadata only. Their offsets advance only after valid records in the same chunk persist. No raw payload or IP is logged. There is no DLQ in this phase; discarded invalid data cannot be recovered through this consumer group after commit. Consumed/valid/invalid/discarded/write-failure/batch counts and last successful ingestion time are summarized every 30 seconds. Counts describe processing attempts and may include replays; durable analytics must use deduplicated stored events.
+
+`infra/clickhouse/init.sql` creates `url_clicks` with eventId, shortCode, UTC DateTime64(3) timestamp/ingestedAt, nullable visitorId, country/referrer/device/browser/os/source and eventVersion. The ReplacingMergeTree partitions monthly and sorts by shortCode/time/eventId for future filtering. There is no automatic data deletion TTL. Background merges may collapse identical sorting keys eventually; neither ordinary reads nor inserts enforce eventId uniqueness. Future analytics must deduplicate **by eventId before filtering/counting**, for example:
+
+```sql
+WITH deduplicated AS (
+  SELECT eventId,
+    argMax(tuple(shortCode, timestamp, visitorId, country, referrer, device, browser, os, source), ingestedAt) AS row
+  FROM url_clicks GROUP BY eventId
+)
+SELECT count() AS clicks,
+  uniqExactIf(row.3, isNotNull(row.3)) AS identified_visitors,
+  countIf(row.9 = 'qr') AS qr_opens,
+  max(row.2) AS last_click
+FROM deduplicated WHERE row.1 = {code:String}
+```
+
+Apply future time filters to `row.2`. Missing visitor IDs are excluded, not counted as unique people; QR opens are a subset of total clicks. Global query-time deduplication is deliberately more expensive but correct for the low-traffic project. `FINAL` handles identical sort keys only and cannot generally deduplicate conflicting eventIds across partitions. Aggregates/materialized views must not count raw replayed rows.
+
+`services/enrichment.ts` classifies supplied User-Agent with maintained `ua-parser-js@2.0.10` (AGPL-3.0-or-later; review its license for your distribution). Only normalized browser/OS/device categories are stored, never full UA strings. Referrers are reduced to hostnames with leading www removed; missing values become `Direct / Unknown`. The existing publisher intentionally omits User-Agent, so normal current events produce Unknown classifications. Source and stable optional visitorId are preserved; new visitors/cookies/fingerprints are not invented, so unique-visitor coverage remains incomplete.
+
+Country remains `Unknown`: current events contain no trusted IP or country signal, and arbitrary event.country is not accepted as authoritative. `GEOIP_DB_PATH` is recognized and warns that enrichment is unavailable, but no MMDB file is opened without a trusted privacy-safe input. This is an explicit missing prerequisite, not simulated GeoIP coverage. No raw IP was added to Kafka/ClickHouse. A future approved GeoLite2 integration must obtain a licensed GeoLite2 Country MMDB directly from MaxMind, keep it outside Git/images, follow its attribution/license terms and maintain updates; see [MaxMind database documentation](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/). MMDB files are ignored by Git and Docker build context. No external GeoIP API is called.
+
+| Analytics Service / analytics-db variable | Default |
+| --- | --- |
+| `CLICKHOUSE_URL` | `http://localhost:8123`; Compose overrides `http://clickhouse:8123` |
+| `CLICKHOUSE_DATABASE` | `url_analytics` (safe identifier) |
+| `CLICKHOUSE_USERNAME` | `analytics` |
+| `CLICKHOUSE_PASSWORD` | Empty for explicitly unsecured local servers; generated local files use a random secret |
+| `CLICKHOUSE_REQUEST_TIMEOUT_MS` | 5000 (100–60000) |
+| `CLICKHOUSE_BATCH_SIZE` | Analytics only, 500 (1–1000) |
+| `GEOIP_DB_PATH` | Analytics only, empty; trusted IP prerequisite is absent |
+
+Each process reads its own `.env` or process overrides; examples remain names with empty values. Container bootstrap reads the Analytics Service file and maps its username/database to the official image variables; use the same password in `packages/analytics-db/.env` for host initialization. Secrets never enter images or source control. Existing ClickHouse credentials/data are not reset by schema initialization.
+
+```sh
+docker compose up -d clickhouse kafka redis
+docker compose build analytics-service analytics-db-init
+docker compose run --rm analytics-db-init
+docker compose up -d analytics-service
+# Host development, optional loopback-only ClickHouse listener:
+docker compose -f compose.yaml -f compose.host.yaml up -d clickhouse
+pnpm analytics:db:init
+```
+
+ClickHouse uses pinned official `clickhouse/clickhouse-server:25.8.33.6`, a persistent volume, private bridge networking, a 1 GB container memory limit and bounded server pools under `infra/clickhouse/config.xml`. Default Compose publishes no ClickHouse ports; the optional host override binds only 127.0.0.1:8123. The initialization command is explicit and idempotent; normal startup never creates, drops, truncates or seeds tables. Do not remove the named volume to resolve startup errors or rotate credentials implicitly. Official client insert behavior is documented [here](https://clickhouse.com/docs/integrations/javascript); Kafka batch/commit ownership behavior is documented [here](https://kafka.js.org/docs/consuming).
+
 ## Planned features and phases
 
-Future phases will add URL management and deactivation; Kafka events and ClickHouse analytics; authentication and a dashboard; and CI and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
+Future phases will add URL management and deactivation, analytics query endpoints, authentication and a dashboard, and CI and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.
 
