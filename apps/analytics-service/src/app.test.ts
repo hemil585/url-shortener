@@ -22,7 +22,7 @@ describe('analytics-service', () => {
   it('parses its own default port and validates configuration', () => {
     expect(parseEnv({}).PORT).toBe(3003);
     expect(parseEnv({ NODE_ENV: 'test', PORT: '4321', HOST: '127.0.0.1', LOG_LEVEL: 'warn' }))
-      .toEqual({ NODE_ENV: 'test', PORT: 4321, HOST: '127.0.0.1', LOG_LEVEL: 'warn' });
+      .toMatchObject({ NODE_ENV: 'test', PORT: 4321, HOST: '127.0.0.1', LOG_LEVEL: 'warn' });
     expect(parseEnv({ ANALYTICS_SERVICE_PORT: '4322' }).PORT).toBe(4322);
     expect(parseEnv({ PORT: '4323', ANALYTICS_SERVICE_PORT: '4322' }).PORT).toBe(4323);
     expect(() => parseEnv({ PORT: 'invalid-secret-value' })).toThrow('PORT');

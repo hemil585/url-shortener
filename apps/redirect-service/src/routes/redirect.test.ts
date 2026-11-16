@@ -30,6 +30,37 @@ function setup(options = {}) {
 }
 
 describe('GET /:code', () => {
+  it('enqueues one server-generated, privacy-minimal event per GET with safe QR/referrer metadata', async () => {
+    const { app, cache } = setup();
+    cache.get.mockResolvedValue(JSON.stringify(mapping));
+    const enqueue = vi.spyOn(app, 'enqueueClick');
+    try {
+      for (const [query, source] of [['', 'link'], ['?src=qr', 'qr'], ['?src=anything', 'link'], ['?src=qr&src=other', 'link']]) {
+        const response = await app.inject({url:'/Ab123Z'+query,headers:{referer:'https://ref.example/private?token=secret',cookie:'private',authorization:'Bearer secret','user-agent':'private UA','x-country':'IN','x-event-id':'spoofed'}});
+        expect(response.statusCode).toBe(302);expect(response.headers.location).toBe(mapping.longUrl);
+        const event = enqueue.mock.calls.at(-1)?.[0];
+        expect(event).toEqual({version:1,eventId:expect.any(String),shortCode:'Ab123Z',timestamp:expect.any(String),source,referrer:'https://ref.example'});
+        expect(JSON.stringify(event)).not.toContain('secret');
+      }
+      expect(enqueue).toHaveBeenCalledTimes(4);
+      expect(new Set(enqueue.mock.calls.map(([event])=>event.eventId)).size).toBe(4);
+      enqueue.mockImplementationOnce(()=>{throw new Error('Kafka failure');});
+      expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+      await app.inject({method:'HEAD',url:'/Ab123Z'});
+      expect(enqueue).toHaveBeenCalledTimes(5);
+    }finally{await app.close();}
+  });
+
+  it('does not enqueue successful clicks for missing, expired, disabled or invalid links', async () => {
+    const {app,execute}=setup();const enqueue=vi.spyOn(app,'enqueueClick');
+    try{
+      execute.mockResolvedValueOnce(null);expect((await app.inject('/Ab123Z')).statusCode).toBe(404);
+      execute.mockResolvedValueOnce({longUrl:mapping.longUrl,isActive:false});expect((await app.inject('/Ab123Z')).statusCode).toBe(410);
+      execute.mockResolvedValueOnce({longUrl:mapping.longUrl,isActive:true,expiresAt:new Date('2000-01-01')});expect((await app.inject('/Ab123Z')).statusCode).toBe(410);
+      expect((await app.inject('/bad!')).statusCode).toBe(400);
+      expect(enqueue).not.toHaveBeenCalled();
+    }finally{await app.close();}
+  });
   it('encodes international destinations safely without changing existing percent escapes', async () => {
     const { app, cache } = setup();
     const longUrl = 'https://例え.jp/こんにちは?q=a%2Fb';

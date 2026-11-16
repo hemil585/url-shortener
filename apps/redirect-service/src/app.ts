@@ -9,9 +9,11 @@ import type { Env } from './config/env.js';
 import { healthRoutes } from './routes/health.js';
 import { createUrlResolver } from './services/urls.js';
 import { redirectRoutes } from './routes/redirect.js';
+import type { UrlClickEvent } from '@repo/messaging';
 
 declare module 'fastify' {
   interface FastifyInstance { getUrlByCode(code: string): Promise<UrlMapping | null> }
+  interface FastifyInstance { enqueueClick(event: UrlClickEvent): unknown }
 }
 
 export function buildApp(
@@ -39,6 +41,8 @@ export function buildApp(
   });
 
   app.decorate('getUrlByCode', resolver.getUrlByCode);
+  // index.ts attaches the process publisher; app-only tests never open Kafka sockets.
+  app.decorate('enqueueClick', () => {});
 
   app.addHook('onReady', async () => {
     await database.connect();

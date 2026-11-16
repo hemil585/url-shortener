@@ -3,6 +3,7 @@ import { isDatabaseUnavailable } from '@repo/database';
 import { parseUrlMapping } from '@repo/cache';
 import { HttpError } from '@repo/utils/http';
 import { redirectParamsSchema } from '../schemas/redirect.js';
+import { recordClick } from '../services/analytics.js';
 
 export function redirectRoutes(app: FastifyInstance, isDatabaseConnected: () => boolean): void {
   app.get('/:code', async (request, reply) => {
@@ -29,6 +30,7 @@ export function redirectRoutes(app: FastifyInstance, isDatabaseConnected: () => 
     }
     // HTTP headers need an ASCII URI for international hostnames and path text.
     const location = /[^\u0020-\u007e]/u.test(mapping.longUrl) ? new URL(mapping.longUrl).href : mapping.longUrl;
+    recordClick(request, params.data.code, event => app.enqueueClick(event));
     return reply.code(302).header('Location', location).send();
   });
 }

@@ -15,7 +15,8 @@
     "@repo/types": "workspace:*",
     "fastify": "5.12.8",
     "@repo/utils": "workspace:*",
-    "@repo/config": "workspace:*"
+    "@repo/config": "workspace:*",
+    "@repo/messaging": "workspace:*"
   },
   "devDependencies": {
     "tsx": "4.23.15",

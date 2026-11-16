@@ -1,5 +1,6 @@
 import { buildApp } from './app.js';
 import { loadEnv } from './config/env.js';
+import { createClickPublisher } from '@repo/messaging';
 
 // Validate before constructing Fastify; never log the raw environment.
 let env: ReturnType<typeof loadEnv>;
@@ -11,6 +12,10 @@ try {
 }
 
 const app = buildApp({}, env);
+const publisher = createClickPublisher(env, app.log);
+app.enqueueClick = publisher.enqueue;
+publisher.start();
+app.addHook('onClose', async () => { await publisher.close(); });
 let shuttingDown = false;
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {

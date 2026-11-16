@@ -17,7 +17,8 @@
     "@repo/utils": "workspace:*",
     "@repo/config": "workspace:*",
     "@repo/database": "workspace:*",
-    "@repo/cache": "workspace:*"
+    "@repo/cache": "workspace:*",
+    "@repo/messaging": "workspace:*"
   },
   "devDependencies": {
     "tsx": "4.23.15",
