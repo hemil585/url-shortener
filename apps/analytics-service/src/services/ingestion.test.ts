@@ -14,6 +14,13 @@ function setup(values: unknown[] = [event(), event()]) {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('durable Kafka ingestion', () => {
+  it('parses serialized Firefox/Linux metadata and persists domain-only referrer and supplied visitor ID', async () => {
+    const value = { ...event(), userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0', referrer: 'https://www.google.com', visitorId: 'a'.repeat(64) };
+    const { ingestion, payload, deps } = setup([value]);
+    await ingestion.eachBatch(payload);
+    expect(deps.insert.mock.calls[0]?.[0][0]).toMatchObject({ browser: 'Firefox', os: 'Linux', device: 'desktop', referrer: 'google.com', visitorId: value.visitorId, country: 'Unknown' });
+    expect(deps.insert.mock.calls[0]?.[0][0]).not.toHaveProperty('userAgent');
+  });
   it('inserts bounded batches and commits the next offset only after persistence', async () => {
     const { deps, payload, ingestion } = setup([event(), event(), event()]);
     await ingestion.eachBatch(payload);

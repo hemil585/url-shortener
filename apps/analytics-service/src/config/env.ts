@@ -6,6 +6,7 @@ import { clickhouseEnvironmentShape } from '@repo/analytics-db';
 export const envSchema = z.object({ ...httpEnvironmentShape(3003), ...kafkaEnvironmentShape, ...clickhouseEnvironmentShape,
   KAFKA_CONSUMER_GROUP: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/).default('url-clicks-validation'),
   CLICKHOUSE_BATCH_SIZE: z.coerce.number().int().min(1).max(1000).default(500),
+  ANALYTICS_EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(10000).default(10000),
   GEOIP_DB_PATH: z.string().default(''),
 });
 export type Env = z.infer<typeof envSchema>;

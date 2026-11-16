@@ -8,6 +8,11 @@ export function recordClick(request: FastifyRequest, shortCode: string, enqueue:
     const query = request.query as Record<string, unknown>;
     const event: UrlClickEvent = { version: 1, eventId: randomUUID(), shortCode,
       timestamp: new Date().toISOString(), source: query.src === 'qr' ? 'qr' : 'link' };
+    const userAgent = request.headers['user-agent'];
+    // Malformed optional metadata must not invalidate the entire click event.
+    if (typeof userAgent === 'string' && userAgent.length > 0 && /^[\u0020-\u007e]*$/.test(userAgent)) {
+      event.userAgent = userAgent.slice(0, 256);
+    }
     const referrer = request.headers.referer;
     if (typeof referrer === 'string' && referrer.length <= 2048) {
       try {

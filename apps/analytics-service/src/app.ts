@@ -1,3 +1,5 @@
+import { createAnalytics } from './services/analytics.js';
+import { analyticsRoutes } from './routes/analytics.js';
 import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
 import { configureHttp, loggerOptions, httpOptions } from '@repo/utils/http';
@@ -13,5 +15,6 @@ export function buildApp(options: FastifyServerOptions = {}, env: Env = parseEnv
   });
   const isReady = configureHttp(app);
   app.register(async (instance) => { healthRoutes(instance, () => isReady() && ingestionReady()); });
+  app.register(async instance => { analyticsRoutes(instance, createAnalytics(undefined, env.ANALYTICS_EXPORT_MAX_ROWS)); });
   return app;
 }

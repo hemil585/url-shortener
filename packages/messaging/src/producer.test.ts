@@ -24,6 +24,15 @@ describe('click event schema', () => {
 });
 
 describe('bounded analytics publisher', () => {
+  it('preserves optional metadata through validation and Kafka JSON serialization', async () => {
+    const { publisher, producer } = setup();
+    const value = { ...event(), userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0', referrer: 'https://www.google.com', visitorId: 'a'.repeat(64) };
+    try {
+      expect(publisher.enqueue(value)).toBe(true);await publisher.flush();
+      expect(producer.send).toHaveBeenCalledWith(expect.objectContaining({ messages: [{ key: value.eventId, value: JSON.stringify(value) }] }));
+      expect(clickEventSchema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
+    } finally { await publisher.close(); }
+  });
   it('creates no connection until started/flushed, batches with all acknowledgments and keys by event ID', async () => {
     const { publisher, producer } = setup();
     const events = [event(), event(), event()]; events.forEach(value => publisher.enqueue(value));

@@ -53,6 +53,17 @@ export class ClickHouse {
       });
     } catch { throw new Error('ClickHouse batch insertion failed'); }
   }
+  private querying = false;
+  async query(query: string, params: Record<string, string | number>): Promise<unknown[]> {
+    if (this.querying) throw new Error('Analytics query capacity unavailable');
+    this.querying = true;
+    try {
+      const result = await this.getClient().query({ query, query_params: params, format: 'JSONEachRow',
+        clickhouse_settings: { max_execution_time: 5, max_threads: 1, max_memory_usage: '134217728', max_result_rows: '10001', result_overflow_mode: 'throw' } });
+      return await result.json<unknown>();
+    } catch { throw new Error('Analytics query unavailable'); }
+    finally { this.querying = false; }
+  }
   async command(query: string, database: string): Promise<void> {
     try { await this.getClient().command({ query, query_params: { database } }); }
     catch { throw new Error('ClickHouse schema initialization failed'); }

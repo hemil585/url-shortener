@@ -5,6 +5,7 @@ import type { UrlMapping } from '@repo/types';
 import { buildApp } from '../app.js';
 import { parseEnv } from '../config/env.js';
 import { loggerOptions } from '@repo/utils/http';
+import { clickEventSchema } from '@repo/messaging';
 
 afterEach(() => { vi.restoreAllMocks(); });
 const mapping: UrlMapping = { longUrl: 'https://example.com/products/123?q=a%2Fb#details', expiresAt: null, isActive: true };
@@ -30,6 +31,25 @@ function setup(options = {}) {
 }
 
 describe('GET /:code', () => {
+  it('captures explicit Firefox/Linux and Referer headers without losing optional fields in validation', async () => {
+    const { app, cache } = setup();
+    cache.get.mockResolvedValue(JSON.stringify(mapping));
+    const enqueue = vi.spyOn(app, 'enqueueClick');
+    const userAgent = 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0';
+    try {
+      const response = await app.inject({ url: '/Ab123Z', headers: { 'User-Agent': userAgent, Referer: 'https://www.google.com/search?q=secret', 'x-forwarded-for': '8.8.8.8', 'x-country': 'US', cookie: 'visitorId=untrusted' } });
+      expect(response.statusCode).toBe(302);
+      const event = clickEventSchema.parse(JSON.parse(JSON.stringify(enqueue.mock.calls[0]?.[0])));
+      expect(event).toMatchObject({ userAgent, referrer: 'https://www.google.com' });
+      expect(event).not.toHaveProperty('visitorId');expect(event).not.toHaveProperty('country');expect(event).not.toHaveProperty('ip');
+      expect(JSON.stringify(event)).not.toContain('secret');
+      await app.inject({ url: '/Ab123Z', headers: { 'user-agent': 'x'.repeat(300), referer: 'https://user:password@example.com/private' } });
+      const bounded = clickEventSchema.parse(enqueue.mock.calls[1]?.[0]);
+      expect(bounded.userAgent).toHaveLength(256);expect(bounded.referrer).toBeUndefined();
+      await app.inject({ url: '/Ab123Z', headers: { 'user-agent': '' } });
+      expect(enqueue.mock.calls[2]?.[0].userAgent).toBeUndefined();expect(enqueue.mock.calls[2]?.[0].referrer).toBeUndefined();
+    } finally { await app.close(); }
+  });
   it('enqueues one server-generated, privacy-minimal event per GET with safe QR/referrer metadata', async () => {
     const { app, cache } = setup();
     cache.get.mockResolvedValue(JSON.stringify(mapping));
@@ -39,7 +59,7 @@ describe('GET /:code', () => {
         const response = await app.inject({url:'/Ab123Z'+query,headers:{referer:'https://ref.example/private?token=secret',cookie:'private',authorization:'Bearer secret','user-agent':'private UA','x-country':'IN','x-event-id':'spoofed'}});
         expect(response.statusCode).toBe(302);expect(response.headers.location).toBe(mapping.longUrl);
         const event = enqueue.mock.calls.at(-1)?.[0];
-        expect(event).toEqual({version:1,eventId:expect.any(String),shortCode:'Ab123Z',timestamp:expect.any(String),source,referrer:'https://ref.example'});
+        expect(event).toEqual({version:1,eventId:expect.any(String),shortCode:'Ab123Z',timestamp:expect.any(String),source,referrer:'https://ref.example',userAgent:'private UA'});
         expect(JSON.stringify(event)).not.toContain('secret');
       }
       expect(enqueue).toHaveBeenCalledTimes(4);

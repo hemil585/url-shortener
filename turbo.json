@@ -40,7 +40,7 @@
         "URL_CACHE_*",
         "KAFKA_*",
         "CLICKHOUSE_*",
-        "GEOIP_DB_PATH"
+        "GEOIP_DB_PATH", "ANALYTICS_EXPORT_MAX_ROWS"
       ]
     },
     "lint": {
