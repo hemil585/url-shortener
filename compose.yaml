@@ -1,0 +1,62 @@
+services:
+  gateway:
+    image: nginx:1.30.6-alpine
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/gateway/health"]
+      interval: 10s
+      timeout: 2s
+      retries: 3
+    # No backend depends_on: gateway liveness is independent of backend readiness.
+
+  redirect-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile
+      args: { APP: redirect-service }
+    env_file: apps/redirect-service/.env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3001"
+    networks: [backend]
+    init: true
+    stop_grace_period: 15s
+
+  code-generation-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile
+      args: { APP: code-generation-service }
+    env_file: apps/code-generation-service/.env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3002"
+      SHORT_URL_BASE: http://localhost:8080
+    networks: [backend]
+    init: true
+    stop_grace_period: 15s
+
+  analytics-service:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile
+      args: { APP: analytics-service }
+    env_file: apps/analytics-service/.env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3003"
+    networks: [backend]
+    init: true
+    stop_grace_period: 15s
+
+networks:
+  # Unpublished bridge; outbound access remains available for MongoDB Atlas.
+  backend:
+    driver: bridge

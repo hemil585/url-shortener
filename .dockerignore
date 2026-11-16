@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+**/.turbo
+**/.env
+**/.env.*
+**/coverage
+**/*.log
+**/*.tsbuildinfo
+.codex
+.agents
+.aws
+AGENTS.md

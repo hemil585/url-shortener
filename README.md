@@ -31,7 +31,7 @@ docs/
   implementation-plan.md
 ```
 
-Infrastructure directories are reserved with `.gitkeep`; no infrastructure servers or deployment configuration are implemented. Applications never import code from other applications.
+NGINX gateway configuration and a scoped backend Compose deployment are implemented. Kafka, ClickHouse and monitoring directories remain reserved. Applications never import code from other applications.
 
 ## Prerequisites and installation
 
@@ -235,8 +235,59 @@ redis-server --bind 127.0.0.1 --port 6379 --maxmemory 128mb --maxmemory-policy a
 
 `allkeys-lfu` evicts less frequently used keys when memory is constrained; TTL still governs each entry's expiry. These are [Redis server settings](https://redis.io/docs/latest/develop/reference/eviction/), never application CONFIG SET calls. Managed providers may expose different configuration controls. Full Docker deployment remains deferred. Tests mock Redis and MongoDB I/O; they do not require or modify a live Redis database.
 
+## NGINX gateway and container networking
+
+`compose.yaml` runs the three backend apps plus official `nginx:1.30.6-alpine`. Only gateway port 8080 is published; app ports 3001/3002/3003 stay on an unpublished Docker bridge. Outbound access is enabled for Atlas/external Redis. This is not a Docker `internal: true` network, which would block required external connectivity. There are no fixed container names, database containers, Kafka, ClickHouse or frontend containers in this setup. React/Vite remains in `apps/client` on port 3000.
+
+`infra/Dockerfile` builds a selected app through Turborepo, uses pnpm deploy with production dependencies, and runs compiled output as the Node image's non-root user. Backend package `files: ["dist"]` ensures compiled output survives deployment packaging. `.dockerignore` excludes real environment files, credentials, dependencies and host build artifacts. Runtime configuration is injected from each service's ignored local `.env` through Compose `env_file`. Compose forces production mode, 0.0.0.0 and fixed internal ports, and sets creation's `SHORT_URL_BASE=http://localhost:8080`. No root `.env` is needed.
+
+Before starting, configure Atlas/the intended MongoDB URI and database in both database-backed service files and `packages/database/.env`, and use the same permutation key for all Code Generation replicas. `localhost` in a container means that container: use a reachable external MongoDB/Redis hostname. Redis remains optional; its default localhost target will be unavailable unless replaced with a reachable Redis URL. Do not expose stateful service ports to solve container connectivity. Run explicit database initialization against the same target before persistence.
+
+```sh
+pnpm db:init
+docker compose config --quiet
+docker compose build
+docker compose up -d
+docker compose exec gateway nginx -t
+curl -i http://localhost:8080/gateway/health
+curl -i -X POST http://localhost:8080/api/v1/urls \
+  -H 'Content-Type: application/json' \
+  -d '{"longUrl":"https://example.com","customAlias":"MyLink"}'
+curl -i http://localhost:8080/MyLink
+docker compose logs --tail=50 gateway
+docker compose down
+```
+
+| Gateway route | Target / behavior |
+| --- | --- |
+| `/gateway/health` GET/HEAD | NGINX-only liveness; does not indicate backend readiness |
+| `/api/v1/urls` and `/api/v1/urls/*` | Code Generation Service, URI/method/query/body preserved; no upstream retries |
+| `/api/v1/analytics` and descendants | Analytics Service; currently returns its existing 404 because analytics routes are deferred |
+| Other `/api` paths and reserved system paths | Gateway 404, never interpreted as short codes |
+| Other GET/HEAD paths | Redirect Service; upstream Location, Cache-Control, status and body preserved |
+
+Direct backend `/health` and `/ready` remain unchanged but are not exposed publicly through NGINX. Use `docker compose exec redirect-service node -e "fetch('http://localhost:3001/ready').then(async r=>console.log(r.status,await r.text()))"` for an internal readiness check. Unsupported methods receive 405 where configured; unknown management routes remain backend 404s.
+
+NGINX round-robin upstreams use shared zones, Docker DNS `127.0.0.11`, `resolve`, and a five-second DNS validity. Open-source dynamic resolution requires NGINX >=1.27.3; the pinned version supports it. No sticky sessions are used. Scale independently with:
+
+```sh
+docker compose up -d --scale redirect-service=3 --scale code-generation-service=2
+```
+
+New/changed replica addresses are discovered after DNS refresh, not instantly. Passive failure detection uses one failure and a five-second fail timeout; there are no active upstream health probes. GET/HEAD can try up to two peers on network/502/504 failures, with a four-second retry window between attempts. Creation and analytics routes disable retries entirely to avoid duplicate writes. If no usable upstream remains, NGINX returns 502/504; it never reroutes to another application. Connect timeout is 2s; upstream read/send and client body/header timeouts are 10s. Read/send timeouts bound inactivity, not total response duration. Keep-alive is enabled; gateway response caching and proxy Location rewriting are disabled.
+
+Creation POSTs are limited per observed client IP to 5/s with burst 10 (`nodelay`, excess gets 429). Analytics has a separate 20/s, burst 20 limit. Redirects are deliberately unlimited initially for viral-link traffic. Edit the zones/bursts in `infra/nginx/nginx.conf` to tune these development defaults. Limits are shared by workers of one gateway, not globally across independent gateways. No remaining-request counts are fabricated. Body size is limited to 16 KB; oversized creation bodies get 413. NGINX version disclosure is disabled and nosniff is added.
+
+This configuration assumes NGINX is the public HTTP edge. Rate limits use `$remote_addr`; incoming X-Forwarded-For/X-Real-IP/Proto are overwritten, and the standardized Forwarded header is removed. Host and the original request URI are preserved. Do not put an unconfigured proxy/CDN in front and trust its arbitrary forwarded headers: explicitly configure trusted upstream addresses/TLS termination first. Docker Desktop or other NAT layers may collapse client addresses; verify the address observed by this deployment before choosing limits.
+
+Fastify retains `trustProxy: false`, ignores inbound X-Request-ID, and generates the canonical backend request ID returned to clients. NGINX forwards its own generated ID but logs both its ID and the backend response ID for correlation; it does not override the response ID. App request IP logs therefore show the gateway peer, while gateway logs hold the edge client IP. No forwarded header is used by apps as a trusted identity.
+
+CORS is owned only by NGINX, with explicit development origin `http://localhost:3000`, GET/HEAD/POST/OPTIONS, Content-Type/Authorization request headers, and X-Request-ID exposure. Allowed API preflights get 204; other origins get no allow-origin header. No credentials mode or wildcard origin is enabled. Edit the origin map for a different frontend origin; update the CORS method list when future management endpoints are implemented. CORS is a browser policy, not authentication. Direct local dev commands remain available without gateway CORS.
+
+NGINX dynamic resolution behavior is documented in the [upstream module](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#resolve). Production HTTPS, public hostnames, stronger access controls, image updates and cloud deployment are separate work. Set SHORT_URL_BASE to the eventual public hostname when changing deployment. Do not treat this local HTTP setup as a complete internet deployment.
+
 ## Planned features and phases
 
-Future phases will add URL management and deactivation; Kafka events and ClickHouse analytics; authentication and a dashboard; and NGINX, Docker Compose, CI, and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
+Future phases will add URL management and deactivation; Kafka events and ClickHouse analytics; authentication and a dashboard; and CI and operations tooling. Each Code Generation Service instance owns its allocated ID range; the counter is not a separate microservice. Analytics failures must not block redirects.
 
 See [architecture](docs/architecture.md) for decisions and [implementation plan](docs/implementation-plan.md) for phase boundaries. The initial deployment target is one affordable Linux host with separate containers, with only the gateway requiring public backend exposure. No performance or production-readiness claims have been validated in this phase.
