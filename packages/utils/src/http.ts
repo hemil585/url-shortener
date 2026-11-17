@@ -44,7 +44,7 @@ const clientErrors: Record<number, [string, string]> = {
 
 // Only explicitly constructed application errors may supply public messages.
 export class HttpError extends Error {
-  constructor(readonly statusCode: 400 | 404 | 409 | 410 | 503, readonly code: string, message: string) {
+  constructor(readonly statusCode: 400 | 401 | 403 | 404 | 409 | 410 | 503, readonly code: string, message: string) {
     super(message);
   }
 }

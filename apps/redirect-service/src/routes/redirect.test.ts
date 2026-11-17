@@ -134,6 +134,21 @@ describe('GET /:code', () => {
     } finally { await app.close(); }
   });
 
+  it('keeps authoritative missing-link errors as JSON for the client server without recording clicks', async () => {
+    const { app, execute } = setup();execute.mockResolvedValue(null);
+    const enqueue = vi.spyOn(app, 'enqueueClick');
+    try {
+      const response = await app.inject({ url: '/MissingAlias', headers: { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+      expect(response.statusCode).toBe(404);expect(response.headers.location).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('no-store');expect(response.json().error.code).toBe('NOT_FOUND');expect(enqueue).not.toHaveBeenCalled();
+      for (const accept of ['application/json', '*/*', 'text/html;q=0', 'application/json,text/html']) {
+        const api = await app.inject({ url: '/MissingAlias', headers: { accept } });
+        expect(api.statusCode).toBe(404);expect(api.json().error).toMatchObject({ code: 'NOT_FOUND', message: 'Short URL not found', requestId: expect.any(String) });
+        expect(api.headers.location).toBeUndefined();
+      }
+    } finally { await app.close(); }
+  });
+
   it('returns a consistent non-cacheable 404 for unknown codes', async () => {
     const { app, execute } = setup();
     execute.mockResolvedValue(null);

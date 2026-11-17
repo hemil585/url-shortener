@@ -14,6 +14,10 @@
     "./mongodb": {
       "types": "./dist/mongodb.d.ts",
       "import": "./dist/mongodb.js"
+    },
+    "./session": {
+      "types": "./dist/session.d.ts",
+      "import": "./dist/session.js"
     }
   },
   "dependencies": {

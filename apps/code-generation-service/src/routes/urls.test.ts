@@ -1,3 +1,4 @@
+import { hashSessionToken } from '@repo/utils/session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as databasePackage from '@repo/database';
 import { buildApp } from '../app.js';
@@ -24,7 +25,8 @@ function setup() {
     return document;
   });
   const exists = vi.fn((filter: { shortCode: string }) => ({ maxTimeMS: () => ({ exec: async () => stored.has(filter.shortCode) ? { _id: 'private-id' } : null }) }));
-  const model = { create: insert, exists } as unknown as ReturnType<typeof databasePackage.getUrlModel>;
+  const find = vi.fn((filter: { sessionId: string }) => ({ select: () => ({ sort: () => ({ limit: (limit: number) => ({ maxTimeMS: () => ({ lean: () => ({ exec: async () => [...stored.values()].filter(row => row.sessionId === filter.sessionId).reverse().slice(0, limit).map((row, index) => ({ ...row, _id: String(index + 1).padStart(24, '0') })) }) }) }) }) }) }));
+  const model = { create: insert, exists, find } as unknown as ReturnType<typeof databasePackage.getUrlModel>;
   const getModel = vi.spyOn(databasePackage, 'getUrlModel').mockReturnValue(model);
   vi.spyOn(databasePackage, 'isShortCodeConflict').mockImplementation(error => error === aliasConflict);
   vi.spyOn(databasePackage, 'isDatabaseUnavailable').mockImplementation(error => error === networkFailure);
@@ -38,10 +40,12 @@ function setup() {
     async exec() { highest += update.$inc.value; return { value: highest }; },
   }));
   vi.spyOn(databasePackage, 'getCounterModel').mockReturnValue({ findOneAndUpdate: reserve } as unknown as ReturnType<typeof databasePackage.getCounterModel>);
-  const app = buildApp({ logger: false }, env, database);
+  const owner = '0123456789abcdef01234567';
+  const sessions = { find: vi.fn(async (hash: string) => hash === hashSessionToken('a'.repeat(43)) ? { id: owner, expiresAt: new Date('2099-01-01') } : hash === hashSessionToken('b'.repeat(43)) ? { id: '1123456789abcdef01234567', expiresAt: new Date('2099-01-01') } : null), create: vi.fn(async () => ({ id: owner, expiresAt: new Date('2099-01-01') })), revoke: vi.fn(async () => {}), owns: vi.fn(async () => true) };
+  const app = buildApp({ logger: false }, env, database, sessions);
   const generate = vi.spyOn(app, 'generateShortCode');
-  const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/v1/urls', payload: JSON.stringify(payload), headers: { 'content-type': 'application/json' } });
-  return { app, post, insert, stored, generate, reserve, database, getModel, exists };
+  const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/v1/urls', payload: JSON.stringify(payload), headers: { 'content-type': 'application/json', origin: 'http://localhost:3000', cookie: 'session=' + 'a'.repeat(43) } });
+  return { app, post, insert, stored, generate, reserve, database, getModel, exists, find };
 }
 
 describe('POST /api/v1/urls', () => {
@@ -54,7 +58,7 @@ describe('POST /api/v1/urls', () => {
       expect(body).toEqual({ id: '1', shortCode: expect.stringMatching(/^[0-9a-zA-Z]{6}$/), shortUrl: `https://sho.rt/${body.shortCode}`,
         longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: expect.any(String), isCustomAlias: false });
       expect(Number.isFinite(Date.parse(body.createdAt))).toBe(true);
-      expect(insert).toHaveBeenCalledExactlyOnceWith({ shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false, createdAt: expect.any(Date), expiresAt: expect.any(Date) });
+      expect(insert).toHaveBeenCalledExactlyOnceWith({ sessionId: '0123456789abcdef01234567', shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false, createdAt: expect.any(Date), expiresAt: expect.any(Date) });
       expect(generate).toHaveBeenCalledTimes(1);
       expect(reserve).toHaveBeenCalledTimes(1);
       expect(response.headers['x-request-id']).toBeTruthy();
@@ -238,5 +242,30 @@ describe('GET alias availability', () => {
     const { app, database, exists } = setup();await app.ready();database.isConnected.mockReturnValue(false);
     try { const response = await app.inject('/api/v1/urls/alias-availability?alias=GoodAlias');expect(response.statusCode).toBe(503);expect(exists).not.toHaveBeenCalled(); }
     finally { await app.close(); }
+  });
+});
+
+describe('session URL ownership', () => {
+  it('rejects missing sessions and CSRF creation before allocating IDs', async () => {
+    const { app, generate, insert } = setup();
+    try {
+      const payload = { longUrl: 'https://example.com' };
+      expect((await app.inject({ method: 'POST', url: '/api/v1/urls', headers: { origin: 'http://localhost:3000' }, payload })).statusCode).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/api/v1/urls', headers: { origin: 'https://attacker.example', cookie: 'session=' + 'a'.repeat(43) }, payload })).statusCode).toBe(403);
+      expect(generate).not.toHaveBeenCalled();expect(insert).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+  it('lists only session-owned links with bounded pagination and never returns owner identifiers', async () => {
+    const { app, post, find } = setup();
+    try {
+      await post({ longUrl: 'https://example.com/one' });await post({ longUrl: 'https://example.com/two' });
+      const owner = await app.inject({ url: '/api/v1/urls?limit=1', headers: { cookie: 'session=' + 'a'.repeat(43) } });
+      expect(owner.statusCode).toBe(200);expect(owner.json().items).toHaveLength(1);expect(owner.json().nextCursor).toEqual(expect.any(String));expect(owner.body).not.toContain('sessionId');expect(owner.body).not.toContain('token');
+      const other = await app.inject({ url: '/api/v1/urls', headers: { cookie: 'session=' + 'b'.repeat(43) } });expect(other.json().items).toEqual([]);
+      expect(find).toHaveBeenLastCalledWith({ sessionId: '1123456789abcdef01234567' });
+      expect((await app.inject('/api/v1/urls')).statusCode).toBe(401);
+      expect((await app.inject({ url: '/api/v1/urls?limit=1000', headers: { cookie: 'session=' + 'a'.repeat(43) } })).statusCode).toBe(400);
+      expect((await app.inject({ url: '/api/v1/urls?cursor=bad', headers: { cookie: 'session=' + 'a'.repeat(43) } })).statusCode).toBe(400);
+    } finally { await app.close(); }
   });
 });

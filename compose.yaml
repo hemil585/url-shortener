@@ -126,7 +126,6 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3002"
-      SHORT_URL_BASE: http://localhost:8080
     networks: [backend]
     init: true
     stop_grace_period: 15s

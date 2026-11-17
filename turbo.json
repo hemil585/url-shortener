@@ -33,6 +33,7 @@
         "NODE_ENV",
         "VITE_*",
         "MONGODB_*",
+        "SESSION_*",
         "COUNTER_*",
         "SHORT_CODE_*",
         "SHORT_URL_BASE",

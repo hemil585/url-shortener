@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { getUrlModel, urlSchema } from './url.js';
 import { getCounterModel, counterSchema, initializeCounter } from './counter.js';
+import { getSessionModel, sessionSchema } from './session.js';
 import { initializeIndexes } from '../indexes.js';
 
 const connection = mongoose.createConnection();
@@ -143,10 +144,11 @@ describe('Counter model and BSON precision', () => {
 describe('indexes', () => {
   it('declares exactly the required URL indexes and no TTL or extra counter indexes', () => {
     const indexes = urlSchema.indexes();
-    expect(indexes).toHaveLength(2);
+    expect(indexes).toHaveLength(3);
     expect(indexes[0]?.[0]).toEqual({ shortCode: 1 });
     expect(indexes[0]?.[1].unique).toBe(true);
-    expect(indexes[1]?.[0]).toEqual({ userId: 1, createdAt: -1 });
+    expect(indexes[1]?.[0]).toEqual({ sessionId: 1, createdAt: -1, _id: -1 });
+    expect(indexes[2]?.[0]).toEqual({ userId: 1, createdAt: -1 });
     expect(indexes.every(([, options]) => options.expireAfterSeconds === undefined)).toBe(true);
     expect(counterSchema.indexes()).toEqual([]);
     expect(urlSchema.options.autoIndex).toBe(false);
@@ -156,10 +158,22 @@ describe('indexes', () => {
 
   it('explicitly requests additive index creation and propagates failures', async () => {
     const create = vi.spyOn(Url, 'createIndexes').mockResolvedValue(undefined);
+    const sessions = vi.spyOn(getSessionModel(connection), 'createIndexes').mockResolvedValue(undefined);
     await initializeIndexes(connection);
     await initializeIndexes(connection);
-    expect(create).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);expect(sessions).toHaveBeenCalledTimes(2);
     create.mockRejectedValueOnce(new Error('index failure'));
     await expect(initializeIndexes(connection)).rejects.toThrow('index failure');
+  });
+});
+
+describe('session model', () => {
+  it('keeps only a token hash with a unique index and a session-only expiration TTL', async () => {
+    const model = getSessionModel(connection);const secretHash = 'a'.repeat(64);
+    const insert = vi.spyOn(model.collection, 'insertOne').mockImplementation(async row => { if (!row._id) throw new Error('Expected session ObjectId');return { acknowledged: true, insertedId: row._id }; });
+    const row = await model.create({ tokenHash: secretHash, createdAt: new Date(), expiresAt: new Date(Date.now() + 1000) });
+    expect(insert.mock.calls[0]?.[0]).toMatchObject({ tokenHash: secretHash });expect(row).not.toHaveProperty('token');
+    expect(sessionSchema.indexes()).toContainEqual([{ tokenHash: 1 }, { unique: true }]);
+    expect(sessionSchema.indexes()).toContainEqual([{ expiresAt: 1 }, { expireAfterSeconds: 0 }]);
   });
 });

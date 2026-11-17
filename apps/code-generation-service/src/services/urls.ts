@@ -15,6 +15,7 @@ export function oneYearAfter(createdAt: Date): Date {
 export async function createUrl(
   input: CreateUrlInput,
   dependencies: {
+    sessionId: string;
     model: () => ReturnType<typeof getUrlModel>;
     generateShortCode: () => Promise<string>;
     isConnected: () => boolean;
@@ -38,7 +39,7 @@ export async function createUrl(
     try {
       const createdAt = new Date();
       const document = await model().create({
-        shortCode, longUrl: input.longUrl, isActive: true, isCustomAlias,
+        sessionId: dependencies.sessionId, shortCode, longUrl: input.longUrl, isActive: true, isCustomAlias,
         createdAt, expiresAt: oneYearAfter(createdAt),
       });
       return {

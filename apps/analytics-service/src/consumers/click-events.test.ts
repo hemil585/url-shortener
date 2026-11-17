@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createKafka } from '@repo/messaging';
 import { startClickEventConsumer } from './click-events.js';
-import { parseEnv } from '../config/env.js';
+import { parseEnv as parseActualEnv } from '../config/env.js';
+const mongo = { MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test' };
+const parseEnv = (values: Record<string, string | undefined>) => parseActualEnv({ ...mongo, ...values });
 
 afterEach(()=>{vi.useRealTimers();});
 function setup(unavailable = false){

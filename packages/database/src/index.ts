@@ -5,3 +5,6 @@ export { getCounterModel, initializeCounter, URL_COUNTER_ID } from './models/cou
 export type { CounterRecord } from './models/counter.js';
 export { initializeIndexes } from './indexes.js';
 export { isShortCodeConflict, isDatabaseUnavailable } from './errors.js';
+export { getSessionModel } from './models/session.js';
+export { createSessionStore } from './sessions.js';
+export type { Session, SessionStore } from './sessions.js';

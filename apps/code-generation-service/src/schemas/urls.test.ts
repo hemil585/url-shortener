@@ -52,7 +52,7 @@ describe('URL creation validation', () => {
 
   it('normalizes the configured short URL base and rejects ambiguous configuration', () => {
     const env = { MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test', SHORT_CODE_PERMUTATION_KEY: '01'.repeat(32) };
-    expect(parseEnv(env).SHORT_URL_BASE).toBe('http://localhost:3001');
+    expect(parseEnv(env).SHORT_URL_BASE).toBe('http://localhost:3000');
     expect(parseEnv({ ...env, SHORT_URL_BASE: 'https://sho.rt/links///' }).SHORT_URL_BASE).toBe('https://sho.rt/links');
     for (const base of ['', '/relative', 'ftp://example.com', 'https://user:secret@example.com', 'https://example.com/?q=1', 'https://example.com/#frag', ' https://example.com', 'https://example.com/\n']) {
       expect(() => parseEnv({ ...env, SHORT_URL_BASE: base })).toThrow('SHORT_URL_BASE');

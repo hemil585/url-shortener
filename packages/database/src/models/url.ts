@@ -4,6 +4,7 @@ import type { Connection, InferSchemaType, Model } from 'mongoose';
 export const urlSchema = new Schema({
   shortCode: { type: String, required: true, trim: true, minlength: 1, maxlength: 128 },
   longUrl: { type: String, required: true, trim: true, minlength: 1, maxlength: 8192 },
+  sessionId: { type: Schema.Types.ObjectId, ref: 'Session' },
   userId: { type: String, trim: true, minlength: 1, maxlength: 256 },
   expiresAt: { type: Date },
   isActive: { type: Boolean, default: true },
@@ -14,6 +15,7 @@ export const urlSchema = new Schema({
 });
 
 urlSchema.index({ shortCode: 1 }, { unique: true });
+urlSchema.index({ sessionId: 1, createdAt: -1, _id: -1 });
 urlSchema.index({ userId: 1, createdAt: -1 });
 
 export type UrlRecord = InferSchemaType<typeof urlSchema>;

@@ -1,6 +1,10 @@
 import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
 import { configureHttp, loggerOptions, httpOptions } from '@repo/utils/http';
+import { sessionAuth } from '@repo/utils/session';
+import { sessionRoutes } from './routes/session.js';
+import { createSessionStore } from '@repo/database';
+import type { SessionStore } from '@repo/database';
 import { getCounterModel, getUrlModel, mongodb } from '@repo/database';
 import type { MongoDB } from '@repo/database';
 import type { Env } from './config/env.js';
@@ -21,14 +25,18 @@ export function buildApp(
   options: FastifyServerOptions,
   env: Env,
   database: Pick<MongoDB, 'initialize' | 'isConnected' | 'disconnect' | 'getConnection'> & { connect(): Promise<unknown> } = mongodb,
+  sessions: SessionStore = createSessionStore(() => database.getConnection()),
 ) {
   const app = Fastify({
+    bodyLimit: 16384,
     logger: loggerOptions('code-generation-service', env.LOG_LEVEL),
     ...options,
     ...httpOptions,
   });
   const httpReady = configureHttp(app);
   database.initialize(env, app.log);
+  const auth = sessionAuth(app, env, sessions);
+  app.register(async instance => { sessionRoutes(instance, auth); });
   // One generator/allocator for the app started by index.ts. No counter I/O at startup.
   const generator = createCodeGenerator(env,
     size => reserveRange(size, getCounterModel(database.getConnection())),
@@ -43,13 +51,14 @@ export function buildApp(
   const isReady = () => httpReady() && database.isConnected();
   app.register(async (instance) => { healthRoutes(instance, isReady); });
   app.register(async (instance) => {
-    urlRoutes(instance, input => createUrl(input, {
+    urlRoutes(instance, (input, sessionId) => createUrl(input, {
+      sessionId,
       model: () => getUrlModel(database.getConnection()),
       generateShortCode: () => app.generateShortCode(),
       isConnected: () => database.isConnected(),
       shortUrlBase: env.SHORT_URL_BASE,
       warn: message => { app.log.warn(message); },
-    }), alias => aliasExists(alias, () => getUrlModel(database.getConnection()), () => database.isConnected()));
+    }), alias => aliasExists(alias, () => getUrlModel(database.getConnection()), () => database.isConnected()), auth, () => getUrlModel(database.getConnection()), env.SHORT_URL_BASE);
   });
   if (env.NODE_ENV === 'development') {
     app.register(async (instance) => { testRoutes(instance); });

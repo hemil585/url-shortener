@@ -1,3 +1,4 @@
+import { sessionEnvironmentShape } from '@repo/config/session';
 import { httpEnvironmentShape, loadEnvironment, validateEnvironment, z } from '@repo/config/env';
 import { mongoDBEnvironmentShape, validMongoDBPool } from '@repo/config/mongodb';
 import type { Environment } from '@repo/config/env';
@@ -8,6 +9,7 @@ export const permutationKeySchema = z.string().regex(/^[0-9a-fA-F]{64}$/);
 export const envSchema = z.object({
   ...httpEnvironmentShape(3002),
   ...mongoDBEnvironmentShape,
+  ...sessionEnvironmentShape,
   COUNTER_BLOCK_SIZE: z.coerce.number().int().min(1).max(Number(SHORT_CODE_CAPACITY)).default(10000),
   COUNTER_PREFETCH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.1),
   SHORT_CODE_LENGTH: z.coerce.number().pipe(z.literal(SHORT_CODE_LENGTH)).default(SHORT_CODE_LENGTH),
@@ -22,7 +24,7 @@ export const envSchema = z.object({
     } catch { return false; }
   }, 'Short URL base must be an HTTP(S) URL without credentials, query or fragment')
     .transform(value => value.replace(/\/+$/, ''))
-    .default('http://localhost:3001'),
+    .default('http://localhost:3000'),
 }).refine(validMongoDBPool, {
   path: ['MONGODB_MIN_POOL_SIZE'], message: 'Minimum pool size must not exceed maximum',
 });

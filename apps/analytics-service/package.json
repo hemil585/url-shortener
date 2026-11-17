@@ -14,6 +14,7 @@
   "dependencies": {
     "@repo/analytics-db": "workspace:*",
     "@repo/config": "workspace:*",
+    "@repo/database": "workspace:*",
     "@repo/messaging": "workspace:*",
     "@repo/types": "workspace:*",
     "@repo/utils": "workspace:*",

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
-import { configureHttp } from '@repo/utils/http';
+import { HttpError, configureHttp } from '@repo/utils/http';
 import { createAnalytics } from './analytics.js';
 import { analyticsRoutes, csv } from '../routes/analytics.js';
 const now = new Date('2026-11-16T12:30:00.000Z');
@@ -37,7 +37,7 @@ describe('analytics queries', () => {
 });
 describe('analytics HTTP routes', () => {
   it('validates inputs strictly and preserves shared request-ID errors', async () => {
-    const app = Fastify();configureHttp(app); const service = vi.fn().mockResolvedValue({ totalClicks: 0 });analyticsRoutes(app, service);
+    const app = Fastify();configureHttp(app); const service = vi.fn().mockResolvedValue({ totalClicks: 0 });analyticsRoutes(app, service, async () => {});
     try {
       for (const url of ['/api/v1/analytics/a!/overview', '/api/v1/analytics/test/overview?range=bad', '/api/v1/analytics/test/overview?extra=1', '/api/v1/analytics/test/countries?limit=51', '/api/v1/analytics/test/export?format=sql']) expect((await app.inject(url)).statusCode).toBe(400);
       expect(service).not.toHaveBeenCalled();expect((await app.inject('/api/v1/analytics/Ab-_Z/overview')).statusCode).toBe(200);
@@ -46,10 +46,19 @@ describe('analytics HTTP routes', () => {
   it('exports only public fields with download headers in CSV and JSON', async () => {
     const app = Fastify();configureHttp(app);
     const row = { timestamp: now.toISOString(), country: 'Unknown', referrer: 'Direct / Unknown', device: 'unknown', browser: 'Unknown', os: 'Unknown', source: 'link' };
-    analyticsRoutes(app, createAnalytics(async () => [row]));
+    analyticsRoutes(app, createAnalytics(async () => [row]), async () => {});
     try {
       const csvResponse = await app.inject('/api/v1/analytics/test/export?format=csv');expect(csvResponse.statusCode).toBe(200);expect(csvResponse.headers['content-type']).toContain('text/csv');expect(csvResponse.headers['content-disposition']).toContain('.csv');expect(csvResponse.body).not.toContain('visitorId');
       const json = await app.inject('/api/v1/analytics/test/export?format=json');expect(json.json()).toEqual([row]);
     } finally { await app.close(); }
+  });
+});
+
+describe('analytics ownership boundary', () => {
+  it('blocks unauthorized metrics and exports before any ClickHouse queries', async () => {
+    const app = Fastify();configureHttp(app);const query = vi.fn();
+    analyticsRoutes(app, query, async () => { throw new HttpError(404, 'NOT_FOUND', 'URL not found'); });
+    try { for (const path of ['overview','export?format=csv','export?format=json']) expect((await app.inject('/api/v1/analytics/test/' + path)).statusCode).toBe(404);expect(query).not.toHaveBeenCalled(); }
+    finally { await app.close(); }
   });
 });

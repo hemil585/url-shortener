@@ -4,10 +4,11 @@ import App from "./App";
 import Analytics from "./components/Analytics";
 import Dialog from "./components/Dialog";
 import Favicon from "./components/Favicon";
+import NotFound from "./components/NotFound";
 import {
-  restoreLinks,
+  ensureSession,
+  listLinks,
   shareShortUrl,
-  storageKey,
   validateDestination,
   validateAlias,
   createLink,
@@ -27,31 +28,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("compact link interface", () => {
-  it("shows accessible actions, origin favicon, and no active expiration duration or controls", () => {
-    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify([link]) });
-    const html = renderToStaticMarkup(<App />);
-    expect(html).toContain("Shorten URL");
-    expect(html).toContain("Your Links");
-    for (const action of [
-      "Copy URL",
-      "Share URL",
-      "Open URL",
-      "Analytics",
-      "QR Code",
-      "Remove Ab123Z from local history",
-    ])
-      expect(html).toContain(`aria-label="${action}"`);
-    expect(html).toContain("https://github.com/favicon.ico");
-    expect(html).toContain('loading="lazy"');
-    expect(html).not.toMatch(
-      /Expires|Valid for|No expiration|datetime-local|SMALL LINKS|connection count/,
-    );
-  });
-  it("shows only Expired for expired links and preserves stored dates", () => {
-    const expired = { ...link, expiresAt: "2000-01-01T00:00:00Z" };
-    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify([expired]) });
-    expect(renderToStaticMarkup(<App />)).toContain(">Expired<");
-    expect(restoreLinks()[0]?.expiresAt).toBe(expired.expiresAt);
+  it('loads server-owned history without rendering old browser-owned entries', () => {
+    vi.stubGlobal('localStorage', { getItem: vi.fn(() => JSON.stringify([link])) });
+    const html = renderToStaticMarkup(<App/>);expect(html).toContain('Loading your links');expect(html).not.toContain(link.shortCode);
+    expect(localStorage.getItem).not.toHaveBeenCalled();expect(html).not.toContain('Remove from local history');
   });
   it("renders a consistent fallback for unsupported favicon origins", () => {
     const html = renderToStaticMarkup(
@@ -60,16 +40,6 @@ describe("compact link interface", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("<svg");
     expect(html).toContain('aria-hidden="true"');
-  });
-  it("restores the locally updated history without inventing server deletion", () => {
-    const stored = new Map([[storageKey, JSON.stringify([link])]]);
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => stored.set(key, value),
-    });
-    expect(restoreLinks()).toHaveLength(1);
-    localStorage.setItem(storageKey, "[]");
-    expect(restoreLinks()).toEqual([]);
   });
   it("shares the short URL, falls back to clipboard, and ignores cancellation", async () => {
     const share = vi.fn(async () => {});
@@ -155,37 +125,140 @@ describe("creation field validation", () => {
   });
 });
 
-describe('analytics first open', () => {
-  it('renders loading content inside a single parent dialog', () => {
-    const html = renderToStaticMarkup(<Dialog title="Analytics" close={() => {}} wide><Analytics link={link}/></Dialog>);
+describe("analytics first open", () => {
+  it("renders loading content inside a single parent dialog", () => {
+    const html = renderToStaticMarkup(
+      <Dialog title="Analytics" close={() => {}} wide>
+        <Analytics link={link} />
+      </Dialog>,
+    );
     expect(html.match(/<dialog\b/g)).toHaveLength(1);
-    expect(html).toContain('Loading analytics');
+    expect(html).toContain("Loading analytics");
     expect(html.match(/id="dialog-title"/g)).toHaveLength(1);
   });
 });
 
-describe('alias availability debounce', () => {
-  afterEach(() => { vi.useRealTimers(); });
-  it('waits 450ms and never queries empty or invalid aliases', async () => {
-    vi.useFakeTimers();const query = vi.fn(async (alias: string) => ({ alias, available: true }));const update = vi.fn();
-    watchAlias('', update, query)();watchAlias('ADMIN', update, query)();
-    const cancel = watchAlias('MyAlias', update, query);expect(update).toHaveBeenLastCalledWith('checking');
-    await vi.advanceTimersByTimeAsync(449);expect(query).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);expect(query).toHaveBeenCalledTimes(1);expect(update).toHaveBeenLastCalledWith('available');cancel();
+describe("alias availability debounce", () => {
+  afterEach(() => {
+    vi.useRealTimers();
   });
-  it('cancels debounce and in-flight requests and ignores stale responses', async () => {
-    vi.useFakeTimers();let resolve!: (value: { alias: string; available: boolean }) => void;
-    const query = vi.fn<(alias: string, signal: AbortSignal) => Promise<{ alias: string; available: boolean }>>(() => new Promise(done => { resolve = done; }));const update = vi.fn();
-    const cancelEarly = watchAlias('FirstAlias', update, query);cancelEarly();await vi.advanceTimersByTimeAsync(500);expect(query).not.toHaveBeenCalled();
-    const cancel = watchAlias('SecondAlias', update, query);await vi.advanceTimersByTimeAsync(450);const signal = query.mock.calls[0]?.[1];cancel();expect(signal?.aborted).toBe(true);
-    resolve({ alias: 'SecondAlias', available: false });await Promise.resolve();expect(update).not.toHaveBeenCalledWith('taken');
+  it("waits 450ms and never queries empty or invalid aliases", async () => {
+    vi.useFakeTimers();
+    const query = vi.fn(async (alias: string) => ({ alias, available: true }));
+    const update = vi.fn();
+    watchAlias("", update, query)();
+    watchAlias("ADMIN", update, query)();
+    const cancel = watchAlias("MyAlias", update, query);
+    expect(update).toHaveBeenLastCalledWith("checking");
+    await vi.advanceTimersByTimeAsync(449);
+    expect(query).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenLastCalledWith("available");
+    cancel();
   });
-  it('reports taken names and neutral request failures', async () => {
-    vi.useFakeTimers();const update = vi.fn();const taken = watchAlias('TakenAlias', update, async alias => ({ alias, available: false }));await vi.advanceTimersByTimeAsync(450);expect(update).toHaveBeenLastCalledWith('taken');taken();
-    const failed = watchAlias('OtherAlias', update, async () => { throw new Error('Offline'); });await vi.advanceTimersByTimeAsync(450);expect(update).toHaveBeenLastCalledWith('error');failed();
+  it("cancels debounce and in-flight requests and ignores stale responses", async () => {
+    vi.useFakeTimers();
+    let resolve!: (value: { alias: string; available: boolean }) => void;
+    const query = vi.fn<
+      (
+        alias: string,
+        signal: AbortSignal,
+      ) => Promise<{ alias: string; available: boolean }>
+    >(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const update = vi.fn();
+    const cancelEarly = watchAlias("FirstAlias", update, query);
+    cancelEarly();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(query).not.toHaveBeenCalled();
+    const cancel = watchAlias("SecondAlias", update, query);
+    await vi.advanceTimersByTimeAsync(450);
+    const signal = query.mock.calls[0]?.[1];
+    cancel();
+    expect(signal?.aborted).toBe(true);
+    resolve({ alias: "SecondAlias", available: false });
+    await Promise.resolve();
+    expect(update).not.toHaveBeenCalledWith("taken");
   });
-  it('creates generated links without an availability request', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(link), { status: 201 }));vi.stubGlobal('fetch', fetch);
-    await createLink({ longUrl: link.longUrl });expect(fetch).toHaveBeenCalledTimes(1);expect(fetch.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/urls$/);expect(fetch.mock.calls[0]?.[1]?.method).toBe('POST');
+  it("reports taken names and neutral request failures", async () => {
+    vi.useFakeTimers();
+    const update = vi.fn();
+    const taken = watchAlias("TakenAlias", update, async (alias) => ({
+      alias,
+      available: false,
+    }));
+    await vi.advanceTimersByTimeAsync(450);
+    expect(update).toHaveBeenLastCalledWith("taken");
+    taken();
+    const failed = watchAlias("OtherAlias", update, async () => {
+      throw new Error("Offline");
+    });
+    await vi.advanceTimersByTimeAsync(450);
+    expect(update).toHaveBeenLastCalledWith("error");
+    failed();
+  });
+  it("creates generated links without an availability request", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response(JSON.stringify(link), { status: 201 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    await createLink({ longUrl: link.longUrl });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/urls$/);
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe("POST");
+  });
+});
+
+describe("not found page", () => {
+  it("shows only the requested two help sections and a homepage link", () => {
+    const html = renderToStaticMarkup(<NotFound />);
+    expect(html).toContain("404");
+    expect(html).toContain("Link not found");
+    expect(html).toContain("Check the URL");
+    expect(html).toContain("Ask for the correct link");
+    expect(html).toContain("case-sensitive");
+    expect(html).toContain('href="/"');
+    expect(html.match(/<section\b/g)).toHaveLength(2);
+    expect(html).not.toContain("Contact Support");
+  });
+});
+
+describe("public client link origin", () => {
+  it("uses the client origin for newly created links", async () => {
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ...link,
+              shortUrl: "http://localhost:8080/" + link.shortCode,
+            }),
+            { status: 201 },
+          ),
+      ),
+    );
+    expect((await createLink({ longUrl: link.longUrl })).shortUrl).toBe(
+      "http://localhost:3000/" + link.shortCode,
+    );
+  });
+});
+
+describe('anonymous session API', () => {
+  it('checks and creates a session once with cookie-based requests and then reads server history', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(JSON.stringify({ sessionActive: false }))).mockResolvedValueOnce(new Response(JSON.stringify({ sessionActive: true }))).mockResolvedValueOnce(new Response(JSON.stringify({ items: [link], nextCursor: null })));
+    vi.stubGlobal('fetch', fetch);const first = ensureSession();expect(ensureSession()).toBe(first);await first;
+    expect((await listLinks()).items).toHaveLength(1);expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/v1/session','/api/v1/session','/api/v1/urls?limit=20']);
+    expect(fetch.mock.calls.every(call => call[1]?.credentials === 'same-origin')).toBe(true);expect(fetch.mock.calls[1]?.[1]?.body).toBe('{}');
+  });
+  it('reuses active sessions and reports expiry without claiming legacy links', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(JSON.stringify({ sessionActive: true }))).mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Session expired' } }), { status: 401 }));vi.stubGlobal('fetch', fetch);
+    await ensureSession();expect(fetch).toHaveBeenCalledTimes(1);await expect(listLinks()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });
