@@ -41,11 +41,12 @@ export default defineConfig(({ mode }) => {
       },
     }],
     server: {
-      host: true,
+      host,
+      hmr: { path: "/__vite_hmr", clientPort: 8080 },
       port,
       strictPort: true,
       proxy: { '/api': { target: gatewayUrl, changeOrigin: false } },
-      allowedHosts: ['gig-pray-began-temple.trycloudflare.com'], // Specific allowed origins
+      allowedHosts: ['detect-building-fireplace-rap.trycloudflare.com'], // Specific allowed origins
     },
     preview: { host, port, strictPort: true, proxy: { '/api': { target: gatewayUrl, changeOrigin: false } } },
   };

@@ -19,7 +19,8 @@ createRoot(root).render(
     {missingShortLink ? <NotFound /> : <App />}
     <ToastContainer
       position="bottom-right"
-      toastClassName="font-sans! text-[13px]! border border-[#e0e5dd] rounded-[7px]! shadow-[0_4px_18px_#253f2c12]!"
+      className="max-sm:bottom-[calc(1.5rem+env(safe-area-inset-bottom))]! max-sm:left-[max(1rem,env(safe-area-inset-left))]! max-sm:right-[max(1rem,env(safe-area-inset-right))]! max-sm:w-auto! max-sm:gap-3"
+      toastClassName="max-sm:w-full! max-sm:mb-0! max-sm:text-sm! font-sans! text-[13px]! border border-[#e0e5dd] rounded-[7px]! shadow-[0_4px_18px_#253f2c12]!"
       autoClose={4500}
       limit={3}
       hideProgressBar

@@ -37,12 +37,9 @@ async function checked(response: Response): Promise<Response> {
   }
   return response;
 }
-function publicLink(link: Link): Link {
-  return typeof window === 'undefined' ? link : { ...link, shortUrl: new URL('/' + link.shortCode, window.location.origin).href };
-}
 export async function createLink(input: { longUrl: string; customAlias?: string }): Promise<Link> {
   const response = await checked(await fetch(`${base}/api/v1/urls`, { credentials: 'same-origin', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15000) }));
-  const value: unknown = await response.json(); if (!isLink(value)) throw new Error('The server returned an invalid link.'); return publicLink(value);
+  const value: unknown = await response.json(); if (!isLink(value)) throw new Error('The server returned an invalid link.'); return value;
 }
 export async function metric<T>(code: string, kind: string, range: Range, signal: AbortSignal): Promise<T> {
   return (await checked(await fetch(`${base}/api/v1/analytics/${encodeURIComponent(code)}/${kind}?range=${range}`, { credentials: 'same-origin', signal }))).json() as Promise<T>;
@@ -66,7 +63,7 @@ export async function listLinks(cursor?: string): Promise<{ items: Link[]; nextC
   const response = await checked(await fetch('/api/v1/urls?limit=20' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { credentials: 'same-origin', signal: AbortSignal.timeout(10000) }));
   const page = await response.json() as { items?: unknown; nextCursor?: unknown };
   if (!Array.isArray(page.items) || !page.items.every(isLink) || !(page.nextCursor === null || typeof page.nextCursor === 'string')) throw new Error('The server returned an invalid link list.');
-  return { items: page.items.map(publicLink), nextCursor: page.nextCursor };
+  return { items: page.items, nextCursor: page.nextCursor };
 }
 export function relative(value: string, now = Date.now()): string {
   const minutes = Math.round((Date.parse(value) - now) / 60000);

@@ -229,7 +229,7 @@ describe("not found page", () => {
 });
 
 describe("public client link origin", () => {
-  it("uses the client origin for newly created links", async () => {
+  it("preserves the configured public short-link origin returned by the API", async () => {
     vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
     vi.stubGlobal(
       "fetch",
@@ -245,7 +245,7 @@ describe("public client link origin", () => {
       ),
     );
     expect((await createLink({ longUrl: link.longUrl })).shortUrl).toBe(
-      "http://localhost:3000/" + link.shortCode,
+      "http://localhost:8080/" + link.shortCode,
     );
   });
 });

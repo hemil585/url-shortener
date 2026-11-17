@@ -1,0 +1,14 @@
+# Use with: docker compose -f compose.yaml -f compose.dev.yaml up -d
+services:
+  gateway:
+    volumes:
+      - ./infra/nginx/frontend.dev.conf:/etc/nginx/frontend.conf:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  code-generation-service:
+    environment:
+      SESSION_ORIGIN: http://localhost:8080
+      SHORT_URL_BASE: http://localhost:8080
+  analytics-service:
+    environment:
+      SESSION_ORIGIN: http://localhost:8080

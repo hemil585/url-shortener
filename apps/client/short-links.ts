@@ -10,6 +10,11 @@ export function shortLinks(options: {
   return async (req: IncomingMessage, res: ServerResponse, next: () => void): Promise<void> => {
     if (!req.url || !['GET', 'HEAD'].includes(req.method ?? '')) { next(); return; }
     const url = new URL(req.url, 'http://client.local');
+    // NGINX invokes this path internally for its development error response.
+    if (url.pathname === '/_short-link-not-found') {
+      res.statusCode = 404;res.setHeader('Cache-Control', 'no-store');res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(req.method === 'HEAD' ? undefined : await options.renderNotFound(req.url));return;
+    }
     // There is no public error-page route; invalid or missing short codes render it.
     if (url.pathname === '/404' || url.pathname === '/404/') {
       res.statusCode = 302;res.setHeader('Location', '/');res.setHeader('Cache-Control', 'no-store');res.end();return;

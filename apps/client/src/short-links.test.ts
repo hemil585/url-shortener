@@ -13,6 +13,11 @@ function setup(response: Response, path = '/Ab123Z?src=qr', accept = 'text/html'
   return { request, renderNotFound, headers, res, req, next, run };
 }
 describe('client-origin short links', () => {
+  it('renders the internal development error document without resolving a short code', async () => {
+    const test = setup(new Response(null), '/_short-link-not-found');await test.run();
+    expect(test.res.statusCode).toBe(404);expect(test.request).not.toHaveBeenCalled();
+    expect(test.res.end).toHaveBeenCalledWith(expect.stringContaining('data-short-link-status="404"'));
+  });
   it.each(['/a', '/ab', '/abc', '/1', '/a?src=qr'])('renders HTTP 404 for a too-short code without querying the gateway (%s)', async path => {
     const test = setup(new Response(null), path);
     await test.run();
