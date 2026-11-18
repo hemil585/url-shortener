@@ -1,4 +1,4 @@
-export { CLICK_TOPIC, clickEventSchema } from './events.js';
+export { CLICK_TOPIC, clickEventSchema, countryCodeSchema } from './events.js';
 export type { UrlClickEvent } from './events.js';
 export { createKafka, within, kafkaEnvironmentShape, producerEnvironmentShape } from './kafka.js';
 export type { KafkaConfig, KafkaLogger } from './kafka.js';

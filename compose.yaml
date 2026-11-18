@@ -3,8 +3,13 @@ services:
     build:
       context: .
       dockerfile: infra/nginx/Dockerfile
+    env_file:
+      - path: infra/nginx/.env
+        required: false
+    environment:
+      GATEWAY_BIND_ADDRESS: ${GATEWAY_BIND_ADDRESS:-127.0.0.1}
     ports:
-      - "8080:8080"
+      - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     networks: [backend]
     healthcheck:
       test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:8080/gateway/health"]
@@ -109,6 +114,15 @@ services:
       REDIS_URL: redis://redis:6379
       KAFKA_BROKERS: kafka:9092
       KAFKA_CLIENT_ID: redirect-service
+      GEOIP_DB_PATH: /app/data/GeoLite2-Country.mmdb
+      TRUSTED_GATEWAY_HOST: gateway
+    volumes:
+      - type: bind
+        source: ./infra/geoip
+        target: /app/data
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       redis:
         condition: service_started

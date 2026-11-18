@@ -17,7 +17,9 @@ export function enrichEvent(event: UrlClickEvent): ClickRow {
     try { const url = new URL(event.referrer); if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) referrer = url.hostname.replace(/^www\./, '').slice(0, 253); }
     catch { /* Malformed optional metadata stays unknown. */ }
   }
-  return { eventId: event.eventId, shortCode: event.shortCode, timestamp: event.timestamp,
-    visitorId: event.visitorId ?? null, country: 'Unknown', referrer, device, browser, os,
-    source: event.source, eventVersion: event.version, ingestedAt: new Date().toISOString() };
+  return {
+    eventId: event.eventId, shortCode: event.shortCode, timestamp: event.timestamp,
+    visitorId: event.visitorId ?? null, country: event.country ?? 'Unknown', referrer, device, browser, os,
+    source: event.source, eventVersion: event.version, ingestedAt: new Date().toISOString()
+  };
 }

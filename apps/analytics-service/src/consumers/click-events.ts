@@ -34,8 +34,6 @@ export function startClickEventConsumer(log: KafkaLogger, env: Env,
     log.info(`Kafka ingestion: ${JSON.stringify(ingestion.stats)}`);
   }, 30000);
   metrics.unref();
-  if (!env.GEOIP_DB_PATH) log.warn('Country enrichment unavailable: events contain no trusted IP/country signal; using Unknown');
-  else log.warn('GEOIP_DB_PATH is configured but unused: trusted IP metadata is absent; using Unknown');
   function start(): void {
     pending = (async () => {
       try {

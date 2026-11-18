@@ -12,13 +12,15 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@repo/types": "workspace:*",
-    "fastify": "5.12.8",
-    "@repo/utils": "workspace:*",
+    "@fastify/cookie": "^11.1.5",
+    "@repo/cache": "workspace:*",
     "@repo/config": "workspace:*",
     "@repo/database": "workspace:*",
-    "@repo/cache": "workspace:*",
-    "@repo/messaging": "workspace:*"
+    "@repo/messaging": "workspace:*",
+    "@repo/types": "workspace:*",
+    "@repo/utils": "workspace:*",
+    "fastify": "5.12.8",
+    "maxmind": "^5.1.0"
   },
   "devDependencies": {
     "tsx": "4.23.15",

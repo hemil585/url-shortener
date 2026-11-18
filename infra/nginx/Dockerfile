@@ -16,3 +16,4 @@ FROM nginx:1.30.6-alpine AS runtime
 COPY --from=build /workspace/apps/client/dist/ /usr/share/nginx/html/
 COPY infra/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY infra/nginx/frontend.conf /etc/nginx/frontend.conf
+COPY --chmod=755 infra/nginx/15-trusted-proxies.sh /docker-entrypoint.d/15-trusted-proxies.sh

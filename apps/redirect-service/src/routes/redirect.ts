@@ -30,7 +30,12 @@ export function redirectRoutes(app: FastifyInstance, isDatabaseConnected: () => 
     }
     // HTTP headers need an ASCII URI for international hostnames and path text.
     const location = /[^\u0020-\u007e]/u.test(mapping.longUrl) ? new URL(mapping.longUrl).href : mapping.longUrl;
-    recordClick(request, params.data.code, event => app.enqueueClick(event));
+    if (request.method === 'GET') {
+      let metadata = { visitorId: null as string | null, country: 'Unknown' };
+      try { metadata = { visitorId: app.visitorId(request, reply), country: app.visitorCountry(request) }; }
+      catch { /* Optional enrichment must never change a redirect response. */ }
+      recordClick(request, params.data.code, event => app.enqueueClick(event), metadata);
+    }
     return reply.code(302).header('Location', location).send();
   });
 }

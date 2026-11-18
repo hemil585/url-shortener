@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { UrlClickEvent } from '@repo/messaging';
 
-export function recordClick(request: FastifyRequest, shortCode: string, enqueue: (event: UrlClickEvent) => unknown): void {
+export function recordClick(request: FastifyRequest, shortCode: string, enqueue: (event: UrlClickEvent) => unknown, metadata: { visitorId: string | null; country: string } = { visitorId: null, country: 'Unknown' }): void {
   try {
     if (request.method !== 'GET') return;
     const query = request.query as Record<string, unknown>;
     const event: UrlClickEvent = { version: 1, eventId: randomUUID(), shortCode,
-      timestamp: new Date().toISOString(), source: query.src === 'qr' ? 'qr' : 'link' };
+      timestamp: new Date().toISOString(), source: query.src === 'qr' ? 'qr' : 'link', visitorId: metadata.visitorId, country: metadata.country };
     const userAgent = request.headers['user-agent'];
     // Malformed optional metadata must not invalidate the entire click event.
     if (typeof userAgent === 'string' && userAgent.length > 0 && /^[\u0020-\u007e]*$/.test(userAgent)) {

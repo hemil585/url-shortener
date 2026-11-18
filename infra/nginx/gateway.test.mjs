@@ -22,6 +22,7 @@ import {createServer} from 'node:http';
 for (const [port,service] of [[3001,'redirect'],[3002,'creation'],[3003,'analytics']]) createServer((req,res)=>{
  res.setHeader('X-Request-ID','fixture-id');res.setHeader('Content-Type','application/json');
  if(port===3001){
+  if(req.url==='/Headers'){res.end(JSON.stringify({country:req.headers['x-visitor-country'],forwarded:req.headers['x-forwarded-for'],real:req.headers['x-real-ip']}));return;}
   if(req.url==='/Expired'){res.writeHead(410);res.end(JSON.stringify({error:{code:'GONE'}}));return;}
   if(req.url==='/Unavailable'){req.socket.destroy();return;}
   if(req.url==='/Missing'||req.url==='/a'||req.url.includes('%27')){res.writeHead(req.url==='/Missing'?404:400);res.end('{}');return;}
@@ -71,13 +72,15 @@ test(
         name,
         "-p",
         "127.0.0.1::8080",
+        "-e",
+        "GATEWAY_BIND_ADDRESS=0.0.0.0",
         "-v",
         `${resolve("infra/nginx/nginx.conf")}:/etc/nginx/nginx.conf:ro`,
         "-v",
         `${resolve("infra/nginx/frontend.conf")}:/etc/nginx/frontend.conf:ro`,
         "url-shortener-gateway",
       );
-      const origin = `http://${docker("port", gateway, "8080/tcp")}`;
+      let origin = `http://${docker("port", gateway, "8080/tcp")}`;
       const get = (path, options = {}) =>
         fetch(origin + path, {
           redirect: "manual",
@@ -130,6 +133,8 @@ test(
         assert.match(response.headers.get("content-type"), /text\/html/);
         assert.match(await response.text(), /data-short-link-status="404"/);
       }
+      const untrusted = await (await get('/Headers', {headers:{'x-forwarded-for':'8.8.8.8','x-real-ip':'8.8.8.8','x-visitor-country':'IN'}})).json();
+      assert.notEqual(untrusted.forwarded, '8.8.8.8');assert.equal(untrusted.real, untrusted.forwarded);assert.equal(untrusted.country, undefined);
       const json = await get("/Missing", {
         headers: { accept: "application/json" },
       });
@@ -188,6 +193,24 @@ test(
         docker("exec", gateway, "sh", "-c", "command -v node || true"),
         "",
       );
+      // Generic local reverse proxy: only the Docker host may supply a forwarded IP.
+      docker('rm', '-f', gateway);
+      docker('run', '-d', '--name', gateway, '--network', name, '-p', '127.0.0.1::8080',
+        '-e', 'TRUSTED_PROXY_CIDRS=docker-host',
+        '-v', resolve('infra/nginx/nginx.conf')+':/etc/nginx/nginx.conf:ro',
+        '-v', resolve('infra/nginx/frontend.conf')+':/etc/nginx/frontend.conf:ro', 'url-shortener-gateway');
+      origin = 'http://' + docker('port', gateway, '8080/tcp');
+      for (let attempt = 0; attempt < 50; attempt++) {
+        try { if ((await get('/gateway/health')).status === 200) break; } catch { /* Wait for startup. */ }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const trusted = await (await get('/Headers', {headers:{'x-forwarded-for':'198.51.100.12, 8.8.8.8','x-visitor-country':'IN'}})).json();
+      assert.equal(trusted.forwarded, '8.8.8.8');assert.equal(trusted.real, '8.8.8.8');assert.equal(trusted.country, undefined);
+      const external = JSON.parse(docker('exec', backend, 'node', '-e', 'fetch("http://'+gateway+':8080/Headers",{headers:{"x-forwarded-for":"8.8.8.8"}}).then(r=>r.text()).then(console.log)'));
+      assert.notEqual(external.forwarded, '8.8.8.8');
+      assert.throws(() => docker('run', '--rm', '-e', 'GATEWAY_BIND_ADDRESS=0.0.0.0', '-e', 'TRUSTED_PROXY_CIDRS=docker-host', 'url-shortener-gateway', 'nginx', '-t'));
+      for (const invalid of ['0.0.0.0/0', '::/0', '127.0.0.1;return200']) assert.throws(() => docker('run', '--rm', '-e', 'TRUSTED_PROXY_CIDRS='+invalid, 'url-shortener-gateway', 'nginx', '-t'));
+
     } finally {
       for (const container of [gateway, backend]) {
         try {

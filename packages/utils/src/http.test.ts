@@ -114,7 +114,7 @@ describe('shared HTTP conventions', () => {
       expect(requestLogs.find(log => log.msg === 'incoming request')?.req).toMatchObject({ method: 'GET', url: '/failure' });
       expect(requestLogs.find(log => log.msg === 'Unexpected request error')?.err).toMatchObject({ message: 'test failure', stack: expect.any(String) });
       expect(requestLogs.find(log => log.msg === 'request completed')).toMatchObject({ res: { statusCode: 500 }, responseTime: expect.any(Number) });
-      for (const secret of ['query-secret', 'auth-secret', 'cookie-secret', 'body-secret']) expect(output).not.toContain(secret);
+      for (const secret of ['query-secret', 'auth-secret', 'cookie-secret', 'body-secret', '127.0.0.1']) expect(output).not.toContain(secret);
     } finally { await app.close(); }
   });
 });

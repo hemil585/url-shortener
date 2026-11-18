@@ -1,3 +1,4 @@
+import Country from "./Country";
 import { FileSpreadsheet, FileJson } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -265,7 +266,10 @@ export default function Analytics({ link }: { link: Link }) {
           <div className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#e0e7da] bg-[#e0e7da] sm:grid-cols-4">
             {[
               ["Total clicks", data.overview.totalClicks.toLocaleString()],
-              ["Known visitors", data.overview.uniqueVisitors.toLocaleString()],
+              [
+                "Unique visitors",
+                data.overview.uniqueVisitors.toLocaleString(),
+              ],
               ["QR opens", data.overview.qrScans.toLocaleString()],
               [
                 "Last click",
@@ -276,6 +280,11 @@ export default function Analytics({ link }: { link: Link }) {
             ].map(([title, value]) => (
               <div
                 key={title}
+                title={
+                  title === "Unique visitors"
+                    ? "Estimated unique browsers with an available visitor identifier."
+                    : undefined
+                }
                 className="min-w-0 break-words bg-white px-3 py-4 sm:px-4 sm:py-5 [&_span]:mb-[14px] [&_span]:block [&_span]:text-[13px] [&_span]:text-[#85937c] [&_strong]:text-[26px] [&_strong]:font-medium [&_strong]:tracking-[-0.8px] last:[&_strong]:text-[19px]"
               >
                 <span>{title}</span>
@@ -373,9 +382,11 @@ export default function Analytics({ link }: { link: Link }) {
                 key={group}
               >
                 <h3 className="text-sm font-semibold">
-                  {group === "operating-systems"
-                    ? "Operating systems"
-                    : group[0]?.toUpperCase() + group.slice(1)}
+                  {group === "countries"
+                    ? "Top countries"
+                    : group === "operating-systems"
+                      ? "Operating systems"
+                      : group[0]?.toUpperCase() + group.slice(1)}
                 </h3>
                 {data.groups[index]?.data.length ? (
                   data.groups[index]?.data.map((row, i) => {
@@ -393,7 +404,13 @@ export default function Analytics({ link }: { link: Link }) {
                         key={`${name}-${i}`}
                       >
                         <div>
-                          <span>{name}</span>
+                          <span>
+                            {group === "countries" ? (
+                              <Country code={name} />
+                            ) : (
+                              name
+                            )}
+                          </span>
                           <strong>
                             {row.clicks.toLocaleString()}{" "}
                             <small>{row.percentage}%</small>

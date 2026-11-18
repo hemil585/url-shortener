@@ -1,3 +1,4 @@
+import Country from './components/Country';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import App from "./App";
@@ -28,6 +29,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("compact link interface", () => {
+  it('renders real country codes as names and flags and handles unknown geography', () => {
+    expect(renderToStaticMarkup(<Country code="IN" />)).toContain('India');
+    expect(renderToStaticMarkup(<Country code="JP" />)).toContain('🇯🇵');
+    expect(renderToStaticMarkup(<Country code="Unknown" />)).toBe('<span>Unknown</span>');
+    expect(renderToStaticMarkup(<Country code="ZZ" />)).toBe('<span>Unknown</span>');
+  });
   it('loads server-owned history without rendering old browser-owned entries', () => {
     vi.stubGlobal('localStorage', { getItem: vi.fn(() => JSON.stringify([link])) });
     const html = renderToStaticMarkup(<App/>);expect(html).toContain('Loading your links');expect(html).not.toContain(link.shortCode);

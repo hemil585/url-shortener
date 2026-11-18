@@ -10,8 +10,8 @@ import { clickEventSchema } from '@repo/messaging';
 afterEach(() => { vi.restoreAllMocks(); });
 const mapping: UrlMapping = { longUrl: 'https://example.com/products/123?q=a%2Fb#details', expiresAt: null, isActive: true };
 
-function setup(options = {}) {
-  const env = parseEnv({ NODE_ENV: 'test', MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test' });
+function setup(options = {}, configuration: Record<string, string> = {}) {
+  const env = parseEnv({ NODE_ENV: 'test', MONGODB_URI: 'mongodb://127.0.0.1:27017', MONGODB_DB_NAME: 'unit_test', ...configuration });
   const database = {
     initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}),
     isConnected: vi.fn(() => true), getConnection: vi.fn(() => ({} as ReturnType<typeof databasePackage.mongodb.getConnection>)),
@@ -41,7 +41,7 @@ describe('GET /:code', () => {
       expect(response.statusCode).toBe(302);
       const event = clickEventSchema.parse(JSON.parse(JSON.stringify(enqueue.mock.calls[0]?.[0])));
       expect(event).toMatchObject({ userAgent, referrer: 'https://www.google.com' });
-      expect(event).not.toHaveProperty('visitorId');expect(event).not.toHaveProperty('country');expect(event).not.toHaveProperty('ip');
+      expect(event.visitorId).toBeNull();expect(event.country).toBe('Unknown');expect(event).not.toHaveProperty('ip');
       expect(JSON.stringify(event)).not.toContain('secret');
       await app.inject({ url: '/Ab123Z', headers: { 'user-agent': 'x'.repeat(300), referer: 'https://user:password@example.com/private' } });
       const bounded = clickEventSchema.parse(enqueue.mock.calls[1]?.[0]);
@@ -59,7 +59,7 @@ describe('GET /:code', () => {
         const response = await app.inject({url:'/Ab123Z'+query,headers:{referer:'https://ref.example/private?token=secret',cookie:'private',authorization:'Bearer secret','user-agent':'private UA','x-country':'IN','x-event-id':'spoofed'}});
         expect(response.statusCode).toBe(302);expect(response.headers.location).toBe(mapping.longUrl);
         const event = enqueue.mock.calls.at(-1)?.[0];
-        expect(event).toEqual({version:1,eventId:expect.any(String),shortCode:'Ab123Z',timestamp:expect.any(String),source,referrer:'https://ref.example',userAgent:'private UA'});
+        expect(event).toEqual({version:1,eventId:expect.any(String),shortCode:'Ab123Z',timestamp:expect.any(String),source,visitorId:null,country:'Unknown',referrer:'https://ref.example',userAgent:'private UA'});
         expect(JSON.stringify(event)).not.toContain('secret');
       }
       expect(enqueue).toHaveBeenCalledTimes(4);
@@ -280,5 +280,34 @@ describe('GET /:code', () => {
       expect(cache.get).toHaveBeenCalledTimes(1);
       expect(execute).toHaveBeenCalledTimes(1);
     } finally { release(); await app.close(); }
+  });
+});
+
+describe('visitor and country metadata on public redirects', () => {
+  it('tracks cache hits and MongoDB fallbacks, reuses visitors and never publishes raw tokens or IPs', async () => {
+    const { app, cache, execute } = setup({}, { VISITOR_TRACKING_ENABLED: 'true', VISITOR_ID_HMAC_SECRET: 'ab'.repeat(32), VISITOR_COOKIE_SECURE: 'false' });
+    const enqueue = vi.spyOn(app, 'enqueueClick');cache.get.mockResolvedValueOnce(JSON.stringify(mapping));
+    try {
+      const first = await app.inject({ url: '/Ab123Z?src=qr', headers: { cookie: 'session=does-not-authenticate-visitors', 'x-forwarded-for': '8.8.8.8', 'x-visitor-country': 'IN' } });
+      expect(first.statusCode).toBe(302);const token = String(first.headers['set-cookie']).match(/^vid=([a-f0-9]{64});/)?.[1];expect(token).toBeDefined();
+      const event = enqueue.mock.calls[0]?.[0];expect(event).toMatchObject({ country: 'Unknown', visitorId: expect.stringMatching(/^[a-f0-9]{64}$/), source: 'qr' });expect(JSON.stringify(event)).not.toContain(token!);expect(JSON.stringify(event)).not.toContain('8.8.8.8');expect(execute).not.toHaveBeenCalled();
+      const second = await app.inject({ url: '/Ab123Z', headers: { cookie: `vid=${token}` } });
+      expect(second.statusCode).toBe(302);expect(second.headers['set-cookie']).toBeUndefined();expect(execute).toHaveBeenCalledTimes(1);expect(enqueue.mock.calls[1]?.[0].visitorId).toBe(event?.visitorId);
+      expect(clickEventSchema.safeParse(event).success).toBe(true);
+      const head = await app.inject({ method: 'HEAD', url: '/Ab123Z' });expect(head.headers['set-cookie']).toBeUndefined();expect(enqueue).toHaveBeenCalledTimes(2);
+      execute.mockResolvedValueOnce(null);const missing = await app.inject('/NotFound');expect(missing.statusCode).toBe(404);expect(missing.headers['set-cookie']).toBeUndefined();
+      const count = enqueue.mock.calls.length;execute.mockResolvedValueOnce({ longUrl: mapping.longUrl, isActive: false });expect((await app.inject('/Disabled')).statusCode).toBe(410);expect(enqueue).toHaveBeenCalledTimes(count);
+    } finally { await app.close(); }
+  });
+  it('trusts only the configured gateway hop for IPs and ignores arbitrary country headers', async () => {
+    const { app, cache } = setup({}, { TRUSTED_GATEWAY_HOST: 'localhost' });cache.get.mockResolvedValue(JSON.stringify(mapping));
+    const enqueue = vi.spyOn(app, 'enqueueClick');const ips: string[] = [];app.addHook('onRequest', async request => { ips.push(request.ip); });
+    try {
+      await app.inject({ url: '/Ab123Z', remoteAddress: '127.0.0.1', headers: { 'x-visitor-country': 'IN', 'x-forwarded-for': '8.8.8.8' } });expect(enqueue.mock.calls.at(-1)?.[0].country).toBe('Unknown');expect(ips.at(-1)).toBe('8.8.8.8');
+      for (const country of ['ZZ', 'T1', 'india', 'IN,US']) {
+        await app.inject({ url: '/Ab123Z', remoteAddress: '127.0.0.1', headers: { 'x-visitor-country': country } });expect(enqueue.mock.calls.at(-1)?.[0].country).toBe('Unknown');
+      }
+      await app.inject({ url: '/Ab123Z', remoteAddress: '192.168.1.9', headers: { 'x-visitor-country': 'IN', 'x-forwarded-for': '8.8.8.8' } });expect(enqueue.mock.calls.at(-1)?.[0].country).toBe('Unknown');expect(ips.at(-1)).toBe('192.168.1.9');
+    } finally { await app.close(); }
   });
 });

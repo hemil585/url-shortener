@@ -13,7 +13,7 @@ export function loggerOptions(service: ServiceName, level: string): Exclude<Fast
     serializers: {
       req(request: FastifyRequest) {
         // Never serialize request headers, bodies, or potentially sensitive query parameters.
-        return { method: request.method, url: request.url.split('?')[0] ?? '/', remoteAddress: request.ip };
+        return { method: request.method, url: request.url.split('?')[0] ?? '/' };
       },
     },
   };

@@ -32,7 +32,7 @@ function setup() {
   vi.spyOn(databasePackage, 'isDatabaseUnavailable').mockImplementation(error => error === networkFailure);
   const connection = {} as ReturnType<typeof databasePackage.mongodb.getConnection>;
   const database = {
-    initialize: vi.fn(), connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}),
+    initialize: vi.fn(), connect: vi.fn(async () => { }), disconnect: vi.fn(async () => { }),
     isConnected: vi.fn(() => true), getConnection: vi.fn(() => connection),
   };
   let highest = 0n;
@@ -41,7 +41,7 @@ function setup() {
   }));
   vi.spyOn(databasePackage, 'getCounterModel').mockReturnValue({ findOneAndUpdate: reserve } as unknown as ReturnType<typeof databasePackage.getCounterModel>);
   const owner = '0123456789abcdef01234567';
-  const sessions = { find: vi.fn(async (hash: string) => hash === hashSessionToken('a'.repeat(43)) ? { id: owner, expiresAt: new Date('2099-01-01') } : hash === hashSessionToken('b'.repeat(43)) ? { id: '1123456789abcdef01234567', expiresAt: new Date('2099-01-01') } : null), create: vi.fn(async () => ({ id: owner, expiresAt: new Date('2099-01-01') })), revoke: vi.fn(async () => {}), owns: vi.fn(async () => true) };
+  const sessions = { find: vi.fn(async (hash: string) => hash === hashSessionToken('a'.repeat(43)) ? { id: owner, expiresAt: new Date('2099-01-01') } : hash === hashSessionToken('b'.repeat(43)) ? { id: '1123456789abcdef01234567', expiresAt: new Date('2099-01-01') } : null), create: vi.fn(async () => ({ id: owner, expiresAt: new Date('2099-01-01') })), revoke: vi.fn(async () => { }), owns: vi.fn(async () => true) };
   const app = buildApp({ logger: false }, env, database, sessions);
   const generate = vi.spyOn(app, 'generateShortCode');
   const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/v1/urls', payload: JSON.stringify(payload), headers: { 'content-type': 'application/json', origin: 'http://localhost:3000', cookie: 'session=' + 'a'.repeat(43) } });
@@ -55,8 +55,10 @@ describe('POST /api/v1/urls', () => {
       const response = await post({ longUrl: 'https://example.com/products/123?q=A%2FB#details' });
       expect(response.statusCode).toBe(201);
       const body = response.json();
-      expect(body).toEqual({ id: '1', shortCode: expect.stringMatching(/^[0-9a-zA-Z]{6}$/), shortUrl: `https://sho.rt/${body.shortCode}`,
-        longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: expect.any(String), isCustomAlias: false });
+      expect(body).toEqual({
+        id: '1', shortCode: expect.stringMatching(/^[0-9a-zA-Z]{6}$/), shortUrl: `https://sho.rt/${body.shortCode}`,
+        longUrl: 'https://example.com/products/123?q=A%2FB#details', createdAt: expect.any(String), expiresAt: expect.any(String), isCustomAlias: false
+      });
       expect(Number.isFinite(Date.parse(body.createdAt))).toBe(true);
       expect(insert).toHaveBeenCalledExactlyOnceWith({ sessionId: '0123456789abcdef01234567', shortCode: body.shortCode, longUrl: body.longUrl, isActive: true, isCustomAlias: false, createdAt: expect.any(Date), expiresAt: expect.any(Date) });
       expect(generate).toHaveBeenCalledTimes(1);
@@ -135,8 +137,8 @@ describe('POST /api/v1/urls', () => {
     const { app, post, insert, generate, getModel } = setup();
     try {
       for (const payload of [{}, { longUrl: 'javascript:alert(1)' }, { longUrl: 'https://user:secret@example.com' },
-        { longUrl: 'https://example.com', customAlias: 'ADMIN' }, { longUrl: 'https://example.com', userId: 'fake-user' },
-        { longUrl: 'https://example.com', expiresAt: '2000-01-01T00:00:00Z' }, { longUrl: 'https://example.com', expiresAt: '2099-01-01T00:00:00Z' }, { longUrl: 'https://example.com', unknown: true }]) {
+      { longUrl: 'https://example.com', customAlias: 'ADMIN' }, { longUrl: 'https://example.com', userId: 'fake-user' },
+      { longUrl: 'https://example.com', expiresAt: '2000-01-01T00:00:00Z' }, { longUrl: 'https://example.com', expiresAt: '2099-01-01T00:00:00Z' }, { longUrl: 'https://example.com', unknown: true }]) {
         const response = await post(payload);
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({ error: { code: 'VALIDATION_ERROR', message: 'Request validation failed', requestId: response.headers['x-request-id'] } });
@@ -202,13 +204,13 @@ describe('POST /api/v1/urls', () => {
   });
 
   it.each(['2030-11-17T12:30:01.123Z', '2028-02-29T12:30:01.123Z'])('assigns a UTC calendar year for codes and aliases at %s', async timestamp => {
-    vi.useFakeTimers({ toFake: ['Date'] });vi.setSystemTime(new Date(timestamp));
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(timestamp));
     const { app, post, stored } = setup();
     const expected = timestamp.startsWith('2028') ? '2029-02-28T12:30:01.123Z' : '2031-11-17T12:30:01.123Z';
     try {
       for (const input of [{ longUrl: 'https://example.com' }, { longUrl: 'https://example.com', customAlias: 'annualAlias' }]) {
-        const response = await post(input);expect(response.statusCode).toBe(201);
-        expect(response.json().createdAt).toBe(timestamp);expect(response.json().expiresAt).toBe(expected);
+        const response = await post(input); expect(response.statusCode).toBe(201);
+        expect(response.json().createdAt).toBe(timestamp); expect(response.json().expiresAt).toBe(expected);
         expect(stored.get(response.json().shortCode)?.expiresAt).toEqual(new Date(expected));
       }
     } finally { await app.close(); }
@@ -222,11 +224,11 @@ describe('GET alias availability', () => {
     try {
       for (const [alias, available] of [['NewAlias', true], ['TakenAlias', false], ['takenalias', true]] as const) {
         const response = await app.inject('/api/v1/urls/alias-availability?alias=' + alias);
-        expect(response.statusCode).toBe(200);expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.statusCode).toBe(200); expect(response.headers['cache-control']).toBe('no-store');
         expect(response.json()).toEqual(available ? { alias, available } : { alias, available, reason: 'ALREADY_EXISTS' });
-        expect(exists).toHaveBeenLastCalledWith({ shortCode: alias });expect(response.body).not.toContain('private');
+        expect(exists).toHaveBeenLastCalledWith({ shortCode: alias }); expect(response.body).not.toContain('private');
       }
-      expect(insert).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+      expect(insert).not.toHaveBeenCalled(); expect(generate).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
   it('rejects reserved, invalid, missing, duplicated and unknown query fields before lookup', async () => {
@@ -239,8 +241,8 @@ describe('GET alias availability', () => {
     } finally { await app.close(); }
   });
   it('returns a sanitized dependency error when MongoDB is unavailable', async () => {
-    const { app, database, exists } = setup();await app.ready();database.isConnected.mockReturnValue(false);
-    try { const response = await app.inject('/api/v1/urls/alias-availability?alias=GoodAlias');expect(response.statusCode).toBe(503);expect(exists).not.toHaveBeenCalled(); }
+    const { app, database, exists } = setup(); await app.ready(); database.isConnected.mockReturnValue(false);
+    try { const response = await app.inject('/api/v1/urls/alias-availability?alias=GoodAlias'); expect(response.statusCode).toBe(503); expect(exists).not.toHaveBeenCalled(); }
     finally { await app.close(); }
   });
 });
@@ -252,16 +254,17 @@ describe('session URL ownership', () => {
       const payload = { longUrl: 'https://example.com' };
       expect((await app.inject({ method: 'POST', url: '/api/v1/urls', headers: { origin: 'http://localhost:3000' }, payload })).statusCode).toBe(401);
       expect((await app.inject({ method: 'POST', url: '/api/v1/urls', headers: { origin: 'https://attacker.example', cookie: 'session=' + 'a'.repeat(43) }, payload })).statusCode).toBe(403);
-      expect(generate).not.toHaveBeenCalled();expect(insert).not.toHaveBeenCalled();
+      expect((await app.inject({ method: 'POST', url: '/api/v1/urls', headers: { origin: 'http://localhost:3000', cookie: 'vid=' + 'ab'.repeat(32) }, payload })).statusCode).toBe(401);
+      expect(generate).not.toHaveBeenCalled(); expect(insert).not.toHaveBeenCalled();
     } finally { await app.close(); }
   });
   it('lists only session-owned links with bounded pagination and never returns owner identifiers', async () => {
     const { app, post, find } = setup();
     try {
-      await post({ longUrl: 'https://example.com/one' });await post({ longUrl: 'https://example.com/two' });
+      await post({ longUrl: 'https://example.com/one' }); await post({ longUrl: 'https://example.com/two' });
       const owner = await app.inject({ url: '/api/v1/urls?limit=1', headers: { cookie: 'session=' + 'a'.repeat(43) } });
-      expect(owner.statusCode).toBe(200);expect(owner.json().items).toHaveLength(1);expect(owner.json().nextCursor).toEqual(expect.any(String));expect(owner.body).not.toContain('sessionId');expect(owner.body).not.toContain('token');
-      const other = await app.inject({ url: '/api/v1/urls', headers: { cookie: 'session=' + 'b'.repeat(43) } });expect(other.json().items).toEqual([]);
+      expect(owner.statusCode).toBe(200); expect(owner.json().items).toHaveLength(1); expect(owner.json().nextCursor).toEqual(expect.any(String)); expect(owner.body).not.toContain('sessionId'); expect(owner.body).not.toContain('token');
+      const other = await app.inject({ url: '/api/v1/urls', headers: { cookie: 'session=' + 'b'.repeat(43) } }); expect(other.json().items).toEqual([]);
       expect(find).toHaveBeenLastCalledWith({ sessionId: '1123456789abcdef01234567' });
       expect((await app.inject('/api/v1/urls')).statusCode).toBe(401);
       expect((await app.inject({ url: '/api/v1/urls?limit=1000', headers: { cookie: 'session=' + 'a'.repeat(43) } })).statusCode).toBe(400);

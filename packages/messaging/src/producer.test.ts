@@ -14,10 +14,10 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe('click event schema', () => {
   it('accepts versioned UTC events without metadata and rejects secrets and malformed/oversized fields', () => {
-    expect(clickEventSchema.safeParse(event()).success).toBe(true);
+    expect(clickEventSchema.safeParse(event()).success).toBe(true);expect(clickEventSchema.parse({ ...event(), visitorId: null, country: 'Unknown' })).toMatchObject({ visitorId: null, country: 'Unknown' });
     for (const overrides of [{ version: 2 }, { eventId: 'client-id' }, { timestamp: '2030-01-01T00:00:00+01:00' },
       { referrer: 'https://example.com/private?token=secret' }, { referrer: 'x'.repeat(257) }, { userAgent: 'x'.repeat(257) },
-      { userAgent: 'bad\r\nheader' }, { country: 'india' }, { visitorId: '127.0.0.1' }, { destination: 'https://secret' }]) {
+      { userAgent: 'bad\r\nheader' }, { country: 'india' }, { country: 'ZZ' }, { ip: '8.8.8.8' }, { visitorToken: 'raw' }, { visitorId: '127.0.0.1' }, { destination: 'https://secret' }]) {
       expect(clickEventSchema.safeParse({ ...event(), ...overrides }).success).toBe(false);
     }
   });
@@ -26,7 +26,7 @@ describe('click event schema', () => {
 describe('bounded analytics publisher', () => {
   it('preserves optional metadata through validation and Kafka JSON serialization', async () => {
     const { publisher, producer } = setup();
-    const value = { ...event(), userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0', referrer: 'https://www.google.com', visitorId: 'a'.repeat(64) };
+    const value = { ...event(), userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0', referrer: 'https://www.google.com', visitorId: 'a'.repeat(64), country: 'IN' };
     try {
       expect(publisher.enqueue(value)).toBe(true);await publisher.flush();
       expect(producer.send).toHaveBeenCalledWith(expect.objectContaining({ messages: [{ key: value.eventId, value: JSON.stringify(value) }] }));

@@ -9,7 +9,7 @@ const clientRoot = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig(({ mode }) => {
   // Vite merges the client-local files with existing process environment overrides.
-  const env = loadEnv(mode, clientRoot, ['PORT', 'HOST', 'VITE_API_BASE_URL']);
+  const env = loadEnv(mode, clientRoot, ['PORT', 'HOST', 'VITE_API_BASE_URL', 'VITE_ALLOWED_HOSTS']);
   const port = Number(env.PORT ?? 3000);
   const host = (env.HOST ?? '0.0.0.0').trim();
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -46,7 +46,7 @@ export default defineConfig(({ mode }) => {
       port,
       strictPort: true,
       proxy: { '/api': { target: gatewayUrl, changeOrigin: false } },
-      allowedHosts: ['detect-building-fireplace-rap.trycloudflare.com'], // Specific allowed origins
+      allowedHosts: (env.VITE_ALLOWED_HOSTS ?? '').split(',').map(value => value.trim()).filter(Boolean),
     },
     preview: { host, port, strictPort: true, proxy: { '/api': { target: gatewayUrl, changeOrigin: false } } },
   };

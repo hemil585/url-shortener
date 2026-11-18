@@ -1,6 +1,10 @@
 # Use with: docker compose -f compose.yaml -f compose.dev.yaml up -d
 services:
   gateway:
+    ports: !override ["127.0.0.1:8080:8080"]
+    environment:
+      TRUSTED_PROXY_CIDRS: docker-host
+      GATEWAY_BIND_ADDRESS: 127.0.0.1
     volumes:
       - ./infra/nginx/frontend.dev.conf:/etc/nginx/frontend.conf:ro
     extra_hosts:
