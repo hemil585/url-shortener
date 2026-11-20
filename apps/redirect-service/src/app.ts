@@ -1,3 +1,4 @@
+import { configureMetrics } from '@repo/utils/metrics';
 import cookie from '@fastify/cookie';
 import { createGatewayTrust } from './services/proxies.js';
 import { createGeoIP } from './services/geoip.js';
@@ -39,6 +40,7 @@ export function buildApp(
   });
 
   const gatewayLog = app.log;
+  const metrics = configureMetrics(app, 'redirect-service', () => httpReady() && database.isConnected(), () => database.isConnected());
   const httpReady = configureHttp(app);
   app.register(cookie);
   const geoip = createGeoIP(app.log);
@@ -53,8 +55,9 @@ export function buildApp(
 
   const resolver = createUrlResolver({
     model: () => getUrlModel(database.getConnection()),
-    cache: createUrlCache(cache), ttlSeconds: env.URL_CACHE_TTL_SECONDS,
+    cache: createUrlCache(cache, metrics.cache), ttlSeconds: env.URL_CACHE_TTL_SECONDS,
     isConnected: () => database.isConnected(),
+    onFallback: metrics.fallback,
   });
 
   app.decorate('getUrlByCode', resolver.getUrlByCode);

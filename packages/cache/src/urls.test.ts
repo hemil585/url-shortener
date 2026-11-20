@@ -86,3 +86,17 @@ describe('URL cache', () => {
     expect(store.del).not.toHaveBeenCalled();
   });
 });
+
+ it('distinguishes cache hits, misses, suppressed Redis errors and skipped commands', async () => {
+   const { store, data } = setup(); const observe = vi.fn();
+   const cache = createUrlCache(store, observe);
+   await cache.getCachedUrl('bad'); expect(observe).not.toHaveBeenCalled();
+   await cache.getCachedUrl('Ab123Z'); expect(observe).toHaveBeenLastCalledWith('get', 'miss', expect.any(Number));
+   data.set('url:Ab123Z', JSON.stringify(mapping));
+   await cache.getCachedUrl('Ab123Z'); expect(observe).toHaveBeenLastCalledWith('get', 'hit', expect.any(Number));
+   const unavailable = createUrlCache({ ...store, getResult: async () => ({ ok: false, value: null }), setResult: async () => false }, observe);
+   expect(await unavailable.getCachedUrl('Ab123Z')).toBeNull(); expect(observe).toHaveBeenLastCalledWith('get', 'error', expect.any(Number));
+   await unavailable.setCachedUrl('Ab123Z', mapping, 60); expect(observe).toHaveBeenLastCalledWith('set', 'error', expect.any(Number));
+   store.del.mockRejectedValueOnce(new Error('unavailable'));
+   await cache.invalidateUrl('Ab123Z'); expect(observe).toHaveBeenLastCalledWith('invalidate', 'error', expect.any(Number));
+ });

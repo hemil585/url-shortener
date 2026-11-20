@@ -148,6 +148,9 @@ test(
       for (const path of [
         "/api/unknown",
         "/dashboard",
+        "/metrics",
+        "/metrics/",
+        "/METRICS",
         "/_short-link-not-found",
         "/404.html",
       ])

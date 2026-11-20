@@ -1,3 +1,4 @@
+import { configureMetrics } from '@repo/utils/metrics';
 import { createAnalytics } from './services/analytics.js';
 import { analyticsRoutes } from './routes/analytics.js';
 import Fastify from 'fastify';
@@ -17,6 +18,7 @@ export function buildApp(options: FastifyServerOptions = {}, env: Env = loadEnv(
     ...options,
     ...httpOptions,
   });
+  configureMetrics(app, 'analytics-service', () => isReady() && ingestionReady() && database.isConnected(), () => database.isConnected());
   const isReady = configureHttp(app);
   const auth = sessionAuth(app, env, sessions);
   let closing = false;

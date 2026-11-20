@@ -14,6 +14,7 @@ try {
 const app = buildApp({}, env);
 const publisher = createClickPublisher(env, app.log);
 app.enqueueClick = publisher.enqueue;
+app.metrics.bindPublisher(publisher.stats);
 publisher.start();
 app.addHook('onClose', async () => { await publisher.close(); });
 let shuttingDown = false;

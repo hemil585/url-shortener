@@ -1,3 +1,4 @@
+import { configureMetrics } from '@repo/utils/metrics';
 import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
 import { configureHttp, loggerOptions, httpOptions } from '@repo/utils/http';
@@ -33,13 +34,18 @@ export function buildApp(
     ...options,
     ...httpOptions,
   });
+  const metrics = configureMetrics(app, 'code-generation-service', () => httpReady() && database.isConnected(), () => database.isConnected());
   const httpReady = configureHttp(app);
   database.initialize(env, app.log);
   const auth = sessionAuth(app, env, sessions);
   app.register(async instance => { sessionRoutes(instance, auth); });
   // One generator/allocator for the app started by index.ts. No counter I/O at startup.
   const generator = createCodeGenerator(env,
-    size => reserveRange(size, getCounterModel(database.getConnection())),
+    async size => {
+      const start = performance.now();
+      try { const range = await reserveRange(size, getCounterModel(database.getConnection())); metrics.allocation('success', (performance.now() - start) / 1000); return range; }
+      catch (error) { metrics.allocation('failure', (performance.now() - start) / 1000); throw error; }
+    },
     () => { app.log.warn('Counter prefetch failed; allocation will retry when the current block is exhausted'); },
   );
   app.decorate('generateShortCode', generator.generateShortCode);

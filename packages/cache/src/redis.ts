@@ -119,11 +119,19 @@ export class Redis {
     }
   }
 
-  async get(key: string): Promise<string | null> { return await this.command(client => client.get(key)) ?? null; }
-  async set(key: string, value: string, expiresAt: number): Promise<void> {
-    await this.command(client => client.set(key, value, { PXAT: expiresAt }));
+  async getResult(key: string): Promise<{ ok: boolean; value: string | null }> {
+    const value = await this.command(client => client.get(key));
+    return { ok: value !== undefined, value: value ?? null };
   }
-  async del(key: string): Promise<void> { await this.command(client => client.del(key)); }
+  async setResult(key: string, value: string, expiresAt: number): Promise<boolean> {
+    return await this.command(client => client.set(key, value, { PXAT: expiresAt })) !== undefined;
+  }
+  async delResult(key: string): Promise<boolean> { return await this.command(client => client.del(key)) !== undefined; }
+  async get(key: string): Promise<string | null> { return (await this.getResult(key)).value; }
+  async set(key: string, value: string, expiresAt: number): Promise<void> {
+    await this.setResult(key, value, expiresAt);
+  }
+  async del(key: string): Promise<void> { await this.delResult(key); }
 
   disconnect(): Promise<void> {
     if (this.closing) return this.closing;

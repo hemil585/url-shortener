@@ -31,7 +31,7 @@ docs/
   implementation-plan.md
 ```
 
-NGINX gateway configuration and a scoped backend Compose deployment are implemented. Kafka and ClickHouse infrastructure are implemented; monitoring remains reserved. Applications never import code from other applications.
+NGINX gateway configuration and a scoped backend Compose deployment are implemented. Kafka and ClickHouse infrastructure are implemented; optional Prometheus/Grafana operational monitoring is implemented. Applications never import code from other applications.
 
 ## Prerequisites and installation
 
@@ -501,3 +501,70 @@ Kafka keeps the existing url.clicks topic and event version 1. Its strict schema
 React shows real API unique counts with a small explanatory tooltip, and country names from Intl.DisplayNames, Unicode flags, clicks, percentages and existing progress bars. Empty states, range changes, responsiveness and error handling are preserved. MaxMind attribution appears with the countries. Country is approximate network geography; VPNs/proxies can change it. Cookie deletion, blocked cookies, private browsing and key rotation affect unique-browser estimates. Parallel first-ever requests can mint different IDs before a browser receives its cookie; identifiers do not count exact people. Historical Unknown/null rows remain as recorded.
 
 A focused before/after benchmark used serial Fastify injection, memory Redis/no-op publisher stubs, the real MMDB, an existing visitor cookie and five alternating rounds of 3,000 cache hits. Observed median mean latency was about 20.1 microseconds before versus 33.7 with HMAC/GeoIP enabled (+13.6 microseconds), with zero MongoDB reads. This isolates process overhead and excludes network, real Redis and Kafka throughput; it is not a production latency guarantee. Optional enrichment still fails open, and Kafka remains bounded/nonblocking.
+
+
+## Monitoring (optional Compose profile)
+
+The normal application needs no monitoring containers or monitoring credentials:
+
+```sh
+docker compose up -d
+docker compose ps
+```
+
+Set `GF_SECURITY_ADMIN_USER` and a strong `GF_SECURITY_ADMIN_PASSWORD` in the ignored `infra/monitoring/.env` (see its names-only `.env.example`). If the file is missing, copy the example and fill both credential values; otherwise read the existing file locally to sign in. Never commit this file. Grafana seeds credentials on its first start; changing the file does not reset an existing Grafana account.
+
+```sh
+docker compose --profile monitoring up -d
+docker compose --profile monitoring ps
+# Stop only monitoring, keeping the application running:
+docker compose stop prometheus grafana redis-exporter kafka-exporter
+# Remove those stopped containers, retaining monitoring data:
+docker compose rm -f prometheus grafana redis-exporter kafka-exporter
+```
+
+Prometheus: http://127.0.0.1:9090 (Targets, Graph, Alerts). Grafana: http://127.0.0.1:3005, dashboard **URL Shortener → URL Shortener Operations**. Both UIs bind only to loopback, use the existing internal Docker network and are never proxied through the public gateway. Exporters and backend HTTP ports are not published. For host development, keep backend HOST/port bindings private too. The Vite/HMR development setup is unchanged.
+
+Only Prometheus, Grafana, Redis Exporter and Kafka Exporter have `profiles: [monitoring]`. Application services never depend on them. A plain `up` does not stop monitoring containers already running from a previous profiled start; use the stop command above. `prometheus-data` and `grafana-data` named volumes survive container removal and normal `docker compose down`. Avoid `down -v`: it deletes volumes, including application data.
+
+Prometheus scrapes every 15 seconds with a 5-second timeout. Docker DNS discovers individual backend replicas. Data retention defaults to 15 days and a 2GB TSDB size limit (WAL/head data can add overhead). Override `PROMETHEUS_RETENTION_TIME` / `PROMETHEUS_RETENTION_SIZE` in the shell, or use `docker compose --env-file infra/monitoring/.env --profile monitoring up -d`; no root .env is needed. Grafana provisions its internal Prometheus datasource and dashboard automatically from read-only configuration files.
+
+| Metrics | Meaning |
+| --- | --- |
+| `http_requests_total`, `http_request_duration_seconds` | Completed requests and server processing time; normalized route templates, status and method only; scrapes excluded |
+| `url_redirects_total`, `url_redirect_duration_seconds` | Success, missing, expired, inactive and error outcomes; server time, not browser navigation time |
+| `url_cache_operations_total`, `url_cache_operation_duration_seconds`, `url_mongodb_fallback_total` | Actual get/set/invalidate outcomes; unavailable Redis is an error; one fallback per actual coalesced MongoDB query |
+| `url_creations_total`, `url_creation_duration_seconds`, `url_alias_checks_total` | Creation/validation/conflict outcomes and alias availability checks |
+| `session_operations_total`, `counter_range_allocations_total`, `counter_reservation_duration_seconds` | Aggregate session API results and actual atomic range reservations |
+| `kafka_events_*_total`, `kafka_publish_failures_total`, `kafka_publish_queue_size` | Existing process-local asynchronous publisher counters and bounded queue; snapshotted on scrape |
+| `kafka_event_validation_failures_total`, `kafka_consumer_insert_failures_total`, `kafka_consumer_interruptions_total`, `kafka_batches_processed_total`, `analytics_batch_size` | Consumer progress, redeliveries, failures, committed batches and current in-memory rows |
+| `clickhouse_inserts_total`, `clickhouse_insert_duration_seconds`, `clickhouse_insert_batch_size` | Actual insert attempts, including retries; no verification queries added |
+| `mongodb_session_operations_total`, `mongodb_session_operation_duration_seconds` | Actual session lookup, creation, revocation and ownership-store outcomes, including failures |
+| `mongodb_connection_up`, `service_ready`, default Node metrics | Local driver/readiness state, process CPU, RSS, event loop and GC; no database probe queries |
+
+Redis Exporter reports Redis-wide memory, clients, evictions, commands and keyspace hits/misses; these differ from application URL cache outcomes. Kafka Exporter filters the existing `url.clicks` topic and `url-clicks-validation` group, reporting committed offset lag; adjust the filter if you change that group's configuration. ClickHouse exposes its native private `:9363/metrics` endpoint through the existing resource config. Historical analytics tables and ingestion semantics are unchanged.
+
+Metrics record bounded, in-process aggregates without URLs, codes, visitor/session IDs, cookies, IPs or request IDs. No Prometheus connection, extra Redis/MongoDB command or Kafka acknowledgment is added to a redirect. Redis timeouts, fail-open fallback and asynchronous publishing remain intact even when monitoring is stopped. Dashboard counters start at zero on process restart; latency panels need traffic and at least two scrapes.
+
+Alerts live in `infra/monitoring/prometheus/alerts.yml`: backend down (1m), HTTP 5xx over 5% at more than 1 req/s (5m), redirect p95 over 250ms at more than 1 req/s (5m), Redis failure (1m), consumer lag over 1000 (5m), and sustained insert failures (5m). Edit those thresholds for your measured workload. Rules appear in Prometheus; notification delivery/Alertmanager is not configured.
+
+MongoDB Atlas server metrics require separate Atlas access and are not scraped here. cAdvisor is intentionally omitted because reliable host container metrics require sensitive host mounts/privileges; dashboard CPU/memory panels describe Node processes, not whole containers. No Docker socket, privileged monitor, cleanup worker or scheduled cleanup job is introduced. Operational metrics complement ClickHouse click analytics; they do not replace it.
+
+Validate configuration with:
+
+```sh
+docker compose config --quiet
+docker compose --profile monitoring config --quiet
+docker compose --profile monitoring run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+```
+
+Monitoring overhead check (serial Fastify injection, memory Redis/no-op publisher, tracking disabled; 1,000 warmups plus five alternating rounds of 5,000 cache hits, median round results):
+
+| | Before | With monitoring |
+| --- | ---: | ---: |
+| p50 | 22.60µs | 30.26µs |
+| p95 | 30.57µs | 38.83µs |
+| p99 | 65.11µs | 160.27µs |
+| Serial throughput | 31,583 req/s | 24,429 req/s |
+
+Both runs made zero MongoDB reads. These local microbenchmarks include injection/GC noise and concurrent Docker build activity; they isolate in-process overhead and exclude real Redis/network/browser latency, exporter scraping load and Kafka throughput. They demonstrate measurable overhead, not a production performance guarantee. Recheck under deployment load before tuning alerts.

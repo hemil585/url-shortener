@@ -7,7 +7,7 @@ export function sessionRoutes(app: FastifyInstance, auth: SessionAuth): void {
   app.addHook('onSend', async (_request, reply, payload) => { reply.header('Cache-Control', 'no-store'); return payload; });
   app.post('/api/v1/session', async (request, reply) => {
     if (!empty.safeParse(request.body).success || !empty.safeParse(request.query).success) throw new HttpError(400, 'VALIDATION_ERROR', 'Request validation failed');
-    await auth.establish(request, reply); return { authenticated: false, sessionActive: true };
+    request.metricsSessionOperation = await auth.establish(request, reply); return { authenticated: false, sessionActive: true };
   });
   app.get('/api/v1/session', async request => {
     if (!empty.safeParse(request.query).success) throw new HttpError(400, 'VALIDATION_ERROR', 'Request validation failed');

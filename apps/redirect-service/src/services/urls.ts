@@ -7,6 +7,7 @@ export function createUrlResolver(dependencies: {
   model: () => ReturnType<typeof getUrlModel>;
   cache: { getCachedUrl(code: string): Promise<UrlMapping | null>; setCachedUrl(code: string, mapping: UrlMapping, ttl: number): Promise<void> };
   ttlSeconds: number;
+  onFallback?: () => void;
   isConnected?: () => boolean;
 }) {
   const inFlight = new Map<string, Promise<UrlMapping | null>>();
@@ -20,6 +21,7 @@ export function createUrlResolver(dependencies: {
     if (dependencies.isConnected && !dependencies.isConnected()) {
       throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'URL storage is temporarily unavailable');
     }
+    dependencies.onFallback?.();
     const document = await dependencies.model().findOne({ shortCode: code })
       .select({ _id: 0, longUrl: 1, expiresAt: 1, isActive: 1 }).lean().exec();
     if (!document) return null;

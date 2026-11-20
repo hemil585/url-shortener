@@ -13,7 +13,9 @@ export function urlRoutes(app: FastifyInstance, create: (input: CreateUrlInput, 
     const parsed = aliasAvailabilitySchema.safeParse(request.query);
     if (!parsed.success) throw new HttpError(400, 'VALIDATION_ERROR', 'Invalid custom alias');
     const alias = parsed.data.alias;
-    return await exists(alias) ? { alias, available: false, reason: 'ALREADY_EXISTS' } : { alias, available: true };
+    const taken = await exists(alias);
+    request.metricsAliasAvailable = !taken;
+    return taken ? { alias, available: false, reason: 'ALREADY_EXISTS' } : { alias, available: true };
   });
   app.get('/api/v1/urls', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');

@@ -1,0 +1,39 @@
+groups:
+  - name: url-shortener
+    rules:
+      - alert: BackendDown
+        expr: (up{job=~"redirect-service|code-generation-service|analytics-service"} == 0) or absent(up{job="redirect-service"}) or absent(up{job="code-generation-service"}) or absent(up{job="analytics-service"})
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Backend scrape unavailable: {{ $labels.job }} ({{ $labels.instance }})'
+      - alert: HighHttpErrors
+        expr: (sum by (service) (rate(http_requests_total{status_code=~"5.."}[5m])) / clamp_min(sum by (service) (rate(http_requests_total[5m])), 0.001) > 0.05) and on (service) (sum by (service) (rate(http_requests_total[5m])) > 1)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'More than 5% server errors at over 1 request/sec: {{ $labels.service }}'
+      - alert: SlowRedirects
+        expr: (histogram_quantile(0.95, sum by (le) (rate(url_redirect_duration_seconds_bucket[5m]))) > 0.25) and (sum(rate(url_redirect_duration_seconds_count[5m])) > 1)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Redirect processing p95 exceeds 250ms; tune this threshold from measurements
+      - alert: RedisUnavailable
+        expr: (redis_up == 0) or (up{job="redis"} == 0) or (sum(rate(url_cache_operations_total{result="error"}[5m])) > 0.1)
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: Redis unavailable or repeated URL cache errors; MongoDB fallback may increase
+      - alert: AnalyticsLag
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 1000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Analytics consumer lag exceeds 1000 events: {{ $labels.consumergroup }}'
+      - alert: ClickHouseInsertFailures
+        expr: sum(rate(clickhouse_inserts_total{result="failure"}[5m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: ClickHouse insert failures persist; inspect consumer lag and ingestion logs

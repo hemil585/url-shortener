@@ -26,6 +26,7 @@ export function redirectRoutes(app: FastifyInstance, isDatabaseConnected: () => 
     const mapping = parseUrlMapping(result);
     if (!mapping) throw new Error('Invalid URL mapping');
     if (!mapping.isActive || (mapping.expiresAt !== null && Date.parse(mapping.expiresAt) <= Date.now())) {
+      request.metricsRedirectResult = !mapping.isActive ? 'inactive' : 'expired';
       throw new HttpError(410, 'GONE', 'Short URL has expired or is disabled');
     }
     // HTTP headers need an ASCII URI for international hostnames and path text.

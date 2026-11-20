@@ -1,0 +1,37 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+rule_files: [/etc/prometheus/alerts.yml]
+scrape_configs:
+  # Docker DNS returns each replica's address rather than hiding it behind a proxy.
+  - job_name: redirect-service
+    dns_sd_configs:
+      - names: [redirect-service]
+        type: A
+        port: 3001
+        refresh_interval: 15s
+  - job_name: code-generation-service
+    dns_sd_configs:
+      - names: [code-generation-service]
+        type: A
+        port: 3002
+        refresh_interval: 15s
+  - job_name: analytics-service
+    dns_sd_configs:
+      - names: [analytics-service]
+        type: A
+        port: 3003
+        refresh_interval: 15s
+  - job_name: redis
+    static_configs:
+      - targets: [redis-exporter:9121]
+  - job_name: kafka
+    static_configs:
+      - targets: [kafka-exporter:9308]
+  - job_name: clickhouse
+    static_configs:
+      - targets: [clickhouse:9363]
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]

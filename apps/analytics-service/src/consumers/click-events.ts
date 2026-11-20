@@ -1,3 +1,4 @@
+import type { ServiceMetrics } from '@repo/utils/metrics';
 import { createKafka, CLICK_TOPIC, within } from '@repo/messaging';
 import type { KafkaLogger } from '@repo/messaging';
 import { clickhouse } from '@repo/analytics-db';
@@ -8,6 +9,7 @@ export function startClickEventConsumer(log: KafkaLogger, env: Env,
   override?: ReturnType<ReturnType<typeof createKafka>['consumer']>,
   sink: Pick<typeof clickhouse, 'verify' | 'insert'> = clickhouse,
   ready: (value: boolean) => void = () => {},
+  monitoring?: ServiceMetrics,
 ) {
   let stopping = false;
   let storageReady = false, kafkaReady = false;
@@ -24,9 +26,10 @@ export function startClickEventConsumer(log: KafkaLogger, env: Env,
     if (Date.now() - lastWarning < 30000) return;
     lastWarning = Date.now(); log.warn(message);
   }
-  const ingestion = createIngestion({ insert: (rows, signal) => sink.insert(rows, signal),
+  const ingestion = createIngestion({ ...(monitoring ? { metrics: monitoring } : {}), insert: (rows, signal) => sink.insert(rows, signal),
     commit: offsets => consumer.commitOffsets(offsets), batchSize: env.CLICKHOUSE_BATCH_SIZE,
     signal: controller.signal, ready: value => { storageReady = value; updateReadiness(); }, warn });
+  monitoring?.bindConsumer(() => ingestion.stats);
   consumer.on(consumer.events.CRASH, () => { kafkaReady = false; updateReadiness(); warn('Kafka consumer crashed; native recovery policy applies'); });
   consumer.on(consumer.events.DISCONNECT, () => { kafkaReady = false; updateReadiness(); });
   consumer.on(consumer.events.GROUP_JOIN, () => { kafkaReady = true; updateReadiness(); });
@@ -48,6 +51,7 @@ export function startClickEventConsumer(log: KafkaLogger, env: Env,
           eachBatch: async payload => {
             try { await ingestion.eachBatch(payload); }
             catch (error) {
+              monitoring?.interruption();
               kafkaReady = false; updateReadiness();
               // Preserve KafkaJS retry/rebalance error types; native raw logging is disabled.
               warn('Analytics batch interrupted; uncommitted Kafka records remain recoverable');

@@ -51,7 +51,7 @@ process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
-  if (!shuttingDown) stopConsumer = startClickEventConsumer(app.log, env, undefined, clickhouse, value => { ingestionReady = value && !shuttingDown; });
+  if (!shuttingDown) stopConsumer = startClickEventConsumer(app.log, env, undefined, clickhouse, value => { ingestionReady = value && !shuttingDown; }, app.metrics);
   if (!shuttingDown) app.log.info({ port: env.PORT, host: env.HOST, environment: env.NODE_ENV }, 'Startup completed');
 } catch (error) {
   app.log.error({ err: error }, 'Startup failed');

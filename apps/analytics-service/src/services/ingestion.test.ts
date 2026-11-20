@@ -109,3 +109,19 @@ describe('event enrichment and privacy prerequisites', () => {
     expect(enrichEvent({ ...event(), referrer: 'not-a-url' }).referrer).toBe('Direct / Unknown');
   });
 });
+
+ it('measures actual insert retries and clears the batch gauge without advancing offsets early', async () => {
+   vi.useFakeTimers(); const { deps, payload, controller } = setup();
+   const metrics = { insert: vi.fn(), batchSize: vi.fn() };
+   deps.insert.mockRejectedValueOnce(new Error('offline'));
+   const ingestion = createIngestion({ ...deps, metrics });
+   const pending = ingestion.eachBatch(payload);
+   await vi.advanceTimersByTimeAsync(10);
+   expect(metrics.insert).toHaveBeenCalledWith('failure', expect.any(Number), 2);
+   expect(deps.commit).not.toHaveBeenCalled();
+   await vi.advanceTimersByTimeAsync(490); await pending;
+   expect(metrics.insert).toHaveBeenCalledWith('success', expect.any(Number), 2);
+   expect(metrics.insert).toHaveBeenCalledTimes(2);
+   expect(metrics.batchSize).toHaveBeenLastCalledWith(0);
+   expect(deps.commit).toHaveBeenCalledTimes(1); controller.abort();
+ });

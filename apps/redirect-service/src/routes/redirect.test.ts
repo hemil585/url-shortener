@@ -311,3 +311,23 @@ describe('visitor and country metadata on public redirects', () => {
     } finally { await app.close(); }
   });
 });
+
+ it('records actual cache outcomes/fallbacks and inactive/expired redirects without Prometheus', async () => {
+   const { app, cache, execute, findOne } = setup();
+   try {
+     cache.get.mockResolvedValueOnce(JSON.stringify(mapping));
+     expect((await app.inject('/Ab123Z')).statusCode).toBe(302);
+     expect(findOne).not.toHaveBeenCalled();
+     execute.mockResolvedValueOnce(null);
+     expect((await app.inject('/Absent')).statusCode).toBe(404);
+     cache.get.mockRejectedValueOnce(new Error('offline'));
+     execute.mockResolvedValueOnce({ longUrl: mapping.longUrl, isActive: false });
+     expect((await app.inject('/Inactv')).statusCode).toBe(410);
+     execute.mockResolvedValueOnce({ longUrl: mapping.longUrl, isActive: true, expiresAt: new Date('2000-01-01') });
+     expect((await app.inject('/Expire')).statusCode).toBe(410);
+     const text = (await app.inject('/metrics')).body;
+     expect(text).toContain('url_mongodb_fallback_total{service="redirect-service"} 3');
+     for (const result of ['success', 'not_found', 'inactive', 'expired']) expect(text).toContain('url_redirects_total{result="'+result+'",service="redirect-service"} 1');
+     for (const result of ['hit', 'miss', 'error']) expect(text).toContain('operation="get",result="'+result+'"');
+   } finally { await app.close(); }
+ });

@@ -272,3 +272,33 @@ describe('session URL ownership', () => {
     } finally { await app.close(); }
   });
 });
+
+ it('records authoritative creation, alias, session and reservation results once', async () => {
+   const { app, post } = setup();
+   try {
+     expect((await post({ longUrl: 'https://example.com', customAlias: 'metricLink' })).statusCode).toBe(201);
+     expect((await post({ longUrl: 'https://example.com', customAlias: 'metricLink' })).statusCode).toBe(409);
+     expect((await post({ longUrl: 'invalid' })).statusCode).toBe(400);
+     expect((await post({ longUrl: 'https://example.com' })).statusCode).toBe(201);
+     await app.inject('/api/v1/urls/alias-availability?alias=metricLink');
+     await app.inject('/api/v1/urls/alias-availability?alias=availableLink');
+     await app.inject('/api/v1/urls/alias-availability?alias=x');
+     await app.inject('/api/v1/session');
+     const text = (await app.inject('/metrics')).body;
+     for (const result of ['success', 'alias_conflict', 'validation_error']) expect(text).toContain('url_creations_total{result="'+result+'"');
+     for (const result of ['available', 'unavailable', 'invalid']) expect(text).toContain('url_alias_checks_total{result="'+result+'"');
+     expect(text).toContain('session_operations_total{operation="validate",result="success"');
+     expect(text).toContain('counter_range_allocations_total{result="success"');
+   } finally { await app.close(); }
+ });
+
+it('tracks a failed atomic range reservation as a failed creation', async () => {
+  const { app, post, reserve } = setup();
+  reserve.mockImplementationOnce(() => ({ async exec() { throw new Error('offline'); } }));
+  try {
+    expect((await post({ longUrl: 'https://example.com' })).statusCode).toBe(500);
+    const text = (await app.inject('/metrics')).body;
+    expect(text).toContain('counter_range_allocations_total{result="failure",service="code-generation-service"} 1');
+    expect(text).toContain('url_creations_total{result="server_error",service="code-generation-service"} 1');
+  } finally { await app.close(); }
+});
